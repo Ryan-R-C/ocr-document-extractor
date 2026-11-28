@@ -635,3 +635,37 @@ paralelo (diagnóstico, confiança, recálculo da decisão, estimativa de custo)
      não cadastrado em `municipios_historicos`, continua `NAO_VERIFICAVEL` com
      `FORA_DA_TABELA`. Campo informativo: não muda a decisão. A CBO continua ausente: a
      página de download do MTE exige captcha, que não foi contornado.
+
+## 2026-11-28 · Primeiro gabarito real e normalização
+
+Respostas do responsável à revisão do primeiro lote do gabarito real (6 imagens, fora do git
+em `gabarito/gabarito-ocr-v2/`).
+
+129. **Órgão emissor identificado no documento vale, com ou sem UF.** O RG antigo de SP não
+     tem campo "órgão expedidor" com rótulo: no verso aparece "IIRGD.SSP.SP" (sob a
+     assinatura do delegado), na frente "Estado de São Paulo · Secretaria da Segurança
+     Pública". Se identificado, o órgão é registrado no gabarito e pode ser devolvido, com
+     a UF quando ela também foi identificada; `IIRGD.SSP.SP` → `SSP/SP`. Novo tipo de valor
+     `ORGAO_EMISSOR` (`orgao_emissor` e `orgao_emissor_identidade`), canônico `SIGLA/UF` ou
+     só `SIGLA`: "SSP/SP", "SSP-SP", "SSP SP", "SSPSP", "S.S.P./SP" e "IIRGD.SSP.SP" dão
+     `SSP/SP`; o nome por extenso da secretaria de segurança dá `SSP`. Só `SSP` é separado
+     quando vem colado à UF (como na tabela de órgãos), para não partir siglas como `SESP`.
+     No avaliador, a mesma sigla com e sem UF conta como igual (`equivalentes`); UFs
+     diferentes não. Descartado: comparar o órgão como texto livre (contava `SSP-SP` ×
+     `SSP/SP` como erro).
+130. **UF a partir do nome do estado:** o normalizador de UF aceita "ESTADO DE SÃO PAULO",
+     "São Paulo" etc. (a frente do RG antigo só traz o nome do estado).
+131. **Série da CTPS física é só número.** O sufixo "-UF" do carimbo ("00359-SP") é a UF, não a
+     série. Novo tipo `SERIE_CTPS`: dígitos, com o sufixo de UF descartado; sufixo que não é
+     UF, ou letra no meio, não normaliza. Descartado: série alfanumérica (contava a leitura
+     literal do carimbo como erro). Pendente: a série também pode ser identificada pelo CPF
+     impresso na CTPS física (número = 7 primeiros dígitos, série = 4 seguintes, como na
+     digital); ainda não implementado, ver a pergunta registrada no relatório da revisão.
+132. **Texto: indicador ordinal (º) e sinal de grau (°) são o mesmo caractere** na
+     normalização (impressão e leitura confundem os dois, como em "Nº"/"N°").
+133. **Gabarito sem dupla conferência:** o primeiro lote foi conferido por uma pessoa só.
+     Fica registrado como limitação: o erro escapado medido nele inclui o erro do próprio
+     gabarito. As 6 linhas ficam todas na partição `ajuste` (com 6 imagens, o holdout
+     teria 1 item e não serviria para o número final).
+
+`VERSAO_SCHEMAS` passa a 0.4.

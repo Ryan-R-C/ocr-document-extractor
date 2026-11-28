@@ -20,7 +20,7 @@ from app.api.contrato import (
 from app.providers.interfaces import QualidadeCaptura, Rotacao
 from app.schemas.normalizacao import TipoValor, normalizar
 
-VERSAO_SCHEMAS = "0.3"
+VERSAO_SCHEMAS = "0.4"
 
 
 class Verificador(StrEnum):
@@ -85,7 +85,7 @@ _FILIACAO = (
 
 _RG_CRITICOS = (
     _c("numero_rg", T.ALFANUMERICO, "REGISTRO GERAL", "RG", dv=V.RG_SP),
-    _c("orgao_emissor", T.TEXTO, "ÓRGÃO EXPEDIDOR", "EXPEDIDOR"),
+    _c("orgao_emissor", T.ORGAO_EMISSOR, "ÓRGÃO EXPEDIDOR", "EXPEDIDOR"),
     _c("uf_emissao", T.UF, "UF"),
     _c("data_expedicao", T.DATA, "DATA DE EXPEDIÇÃO", "EXPEDIÇÃO"),
     _c("nome", T.TEXTO, "NOME"),
@@ -136,7 +136,7 @@ CAMPOS_POR_SUBTIPO: dict[Subtipo, tuple[DefinicaoCampo, ...]] = {
         _c("data_nascimento", T.DATA, "DATA DE NASCIMENTO"),
         _c("data_expedicao", T.DATA, "DATA DE EXPEDIÇÃO", "EXPEDIÇÃO"),
         _c("validade", T.VALIDADE, "VALIDADE"),
-        _c("orgao_emissor", T.TEXTO, "ÓRGÃO EXPEDIDOR"),
+        _c("orgao_emissor", T.ORGAO_EMISSOR, "ÓRGÃO EXPEDIDOR"),
         _c("uf_emissao", T.UF, "UF"),
         *_FILIACAO,
         _i("naturalidade", T.TEXTO, "NATURALIDADE", "LOCAL DE NASCIMENTO"),
@@ -152,7 +152,7 @@ CAMPOS_POR_SUBTIPO: dict[Subtipo, tuple[DefinicaoCampo, ...]] = {
         _c("validade", T.DATA, "VALIDADE"),
         _c("categoria", T.CATEGORIA_CNH, "CAT. HAB.", "CATEGORIA"),
         _i("documento_identidade", T.ALFANUMERICO, "DOC. IDENTIDADE"),
-        _i("orgao_emissor_identidade", T.TEXTO, "ÓRG. EMISSOR"),
+        _i("orgao_emissor_identidade", T.ORGAO_EMISSOR, "ÓRG. EMISSOR"),
         *_FILIACAO,
         _i("primeira_habilitacao", T.DATA, "1ª HABILITAÇÃO"),
         _i("data_emissao", T.DATA, "DATA EMISSÃO"),
@@ -164,7 +164,7 @@ CAMPOS_POR_SUBTIPO: dict[Subtipo, tuple[DefinicaoCampo, ...]] = {
     Subtipo.CPF_DIGITAL: _CPF_CAMPOS,
     Subtipo.CTPS_FISICA: (
         _c("numero_ctps", T.DIGITOS, "NÚMERO"),
-        _c("serie_ctps", T.ALFANUMERICO, "SÉRIE"),
+        _c("serie_ctps", T.SERIE_CTPS, "SÉRIE"),
         _c("uf_ctps", T.UF, "UF"),
         _i("nome", T.TEXTO, "NOME"),
         _i("data_nascimento", T.DATA, "DATA DE NASCIMENTO"),

@@ -10,7 +10,7 @@ from app.api.contrato import Subtipo, TipoDocumento
 from app.config import Settings, interpretar_duracao
 from app.prompts import carregar, hash_prompts
 from app.schemas.campos import schema_campos, schema_leitura, schema_releitura
-from app.schemas.normalizacao import TipoValor, normalizar
+from app.schemas.normalizacao import TipoValor, equivalentes, normalizar
 
 PROIBIDOS_NO_VALOR = {"pattern", "format", "enum", "const", "minLength", "maxLength"}
 RACIOCINIO = ("raciocinio", "reasoning", "justificativa", "explicacao", "pensamento")
@@ -107,10 +107,37 @@ def test_prompts_sem_dados_realistas() -> None:
         (TipoValor.DIGITOS, "12 34", "1234"),
         (TipoValor.TEXTO, "MAR?A", None),
         (TipoValor.TEXTO, "   ", None),
+        (TipoValor.TEXTO, "FLS°251/N°21405", "FLSº251/Nº21405"),  # grau × ordinal
+        (TipoValor.UF, "Estado de São Paulo", "SP"),
+        (TipoValor.UF, "rio grande do sul", "RS"),
+        (TipoValor.ORGAO_EMISSOR, "SSP/SP", "SSP/SP"),
+        (TipoValor.ORGAO_EMISSOR, "SSP-SP", "SSP/SP"),
+        (TipoValor.ORGAO_EMISSOR, "SSP SP", "SSP/SP"),
+        (TipoValor.ORGAO_EMISSOR, "SSPSP", "SSP/SP"),
+        (TipoValor.ORGAO_EMISSOR, "IIRGD.SSP.SP", "SSP/SP"),
+        (TipoValor.ORGAO_EMISSOR, "S.S.P./RJ", "SSP/RJ"),
+        (TipoValor.ORGAO_EMISSOR, "SSP", "SSP"),
+        (TipoValor.ORGAO_EMISSOR, "Secretaria da Segurança Pública", "SSP"),
+        (TipoValor.ORGAO_EMISSOR, "SESP", "SESP"),  # termina em "SP", mas não é SSP + UF
+        (TipoValor.ORGAO_EMISSOR, "DETRAN", "DETRAN"),
+        (TipoValor.SERIE_CTPS, "00359", "00359"),
+        (TipoValor.SERIE_CTPS, "00359-SP", "00359"),  # o sufixo do carimbo é a UF
+        (TipoValor.SERIE_CTPS, "00359-XX", None),
+        (TipoValor.SERIE_CTPS, "0035A", None),
     ],
 )
 def test_normalizacao(tipo, entrada, esperado) -> None:
     assert normalizar(tipo, entrada) == esperado
+
+
+def test_orgao_com_e_sem_uf_sao_equivalentes() -> None:
+    o = TipoValor.ORGAO_EMISSOR
+    assert equivalentes(o, "SSP", "SSP/SP") and equivalentes(o, "SSP/SP", "SSP")
+    assert not equivalentes(o, "SSP/RJ", "SSP/SP")
+    assert not equivalentes(o, "DETRAN", "SSP/SP")
+    assert not equivalentes(o, None, "SSP")
+    # Fora do órgão, só igualdade exata.
+    assert not equivalentes(TipoValor.TEXTO, "SSP", "SSP/SP")
 
 
 def test_ttl() -> None:

@@ -321,6 +321,9 @@ def test_rg_numero_por_uf() -> None:
         ("SSP/RJ", "SP", S),
         ("DETRAN/RJ", "RJ", NV),
         ("SSP/XX", "SP", NV),
+        ("IIRGD.SSP.SP", "SP", V),  # verso do RG antigo de SP: instituto antes da secretaria
+        ("IIRGD.SSP.SP", "RJ", S),
+        ("Secretaria da Segurança Pública", "SP", V),  # frente: só a secretaria, sem UF
     ],
 )
 def test_orgao_emissor(orgao: str, uf: str, esperado: StatusValidacao) -> None:
