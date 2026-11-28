@@ -716,6 +716,6 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      exceção: órgão e UF sem campo próprio podem ser identificados pelo nome ou sigla do órgão
      impressos (cabeçalho ou assinatura de quem emite), transcritos como aparecem e com
      `rotulo_visto` vazio. Sem exemplo de valor (invariante 7). Conferido no lote real de 6
-     imagens (invariante 12): aprovados 2 → 3, críticos aprovados 7 → 10, erro escapado 0 →
+     imagens (invariante 12): aprovados 2 → 3, críticos aprovados 4 → 10, erro escapado 0 →
      0, alucinação 0 → 0; o modo medição (só o VLM) teve 1 erro em 18 críticos, barrado pela
      esteira. A amostra é pequena demais para demonstrar a meta (limite superior 25,9%).
