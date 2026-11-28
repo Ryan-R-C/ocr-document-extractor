@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from app.core.ancoragem import ResultadoAncoragem, StatusAncoragem, chave
 from app.core.releitura import VLM, ResultadoReleitura
 from app.schemas.campos import DefinicaoCampo, definicao
+from app.schemas.normalizacao import equivalentes
 
 if TYPE_CHECKING:
     from app.core.pipeline import Rastro
@@ -174,7 +175,9 @@ def evidencias(
     trocou = False
     if rel is not None and rel.releitura is not None:
         if alvo is not None:
-            correto_releitura = defn.normalizar(rel.releitura.campo.texto_literal) == alvo
+            correto_releitura = equivalentes(
+                defn.tipo_valor, defn.normalizar(rel.releitura.campo.texto_literal), alvo
+            )
         trocou = (
             rel.valor_final is not None
             and (rel.ocr_concorda or rel.dupla_leitura)

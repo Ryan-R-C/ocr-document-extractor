@@ -38,7 +38,7 @@ VERSAO_ANCORAGEM = "1.0"
 
 _LIDOS = (StatusLeitura.LEGIVEL, StatusLeitura.PARCIAL)
 _NUMERICOS = {TipoValor.CPF, TipoValor.DATA, TipoValor.DIGITOS}
-_LETRAS = {TipoValor.TEXTO, TipoValor.UF, TipoValor.CATEGORIA_CNH}
+_LETRAS = {TipoValor.TEXTO, TipoValor.UF, TipoValor.CATEGORIA_CNH, TipoValor.ORGAO_EMISSOR}
 _CORINGA = "?"
 
 

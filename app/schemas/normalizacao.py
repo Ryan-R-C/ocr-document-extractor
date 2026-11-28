@@ -28,6 +28,10 @@ class TipoValor(StrEnum):
     CATEGORIA_CNH = "CATEGORIA_CNH"
     # Data, ou validade indeterminada impressa por extenso (CIN de quem tem 60 anos ou mais).
     VALIDADE = "VALIDADE"
+    # Órgão emissor canônico: SIGLA/UF (ou só SIGLA quando a UF não foi identificada).
+    ORGAO_EMISSOR = "ORGAO_EMISSOR"
+    # Série da CTPS física: só dígitos; o sufixo "-UF" do carimbo é a UF, não a série.
+    SERIE_CTPS = "SERIE_CTPS"
 
 
 _SEPARADORES_DOC = re.compile(r"[\s.\-/]")
@@ -36,8 +40,15 @@ _UFS = {u.value for u in UF if u is not UF.NAO_IDENTIFICADO}
 
 
 def _texto(valor: str) -> str | None:
-    limpo = " ".join(unicodedata.normalize("NFC", valor).upper().split())
+    # Indicador ordinal (º) e sinal de grau (°) se confundem na impressão e na leitura.
+    limpo = " ".join(unicodedata.normalize("NFC", valor).replace("°", "º").upper().split())
     return limpo or None
+
+
+def _sem_acento(valor: str) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", valor.upper()) if not unicodedata.combining(c)
+    )
 
 
 def _sem_separadores(valor: str) -> str:
@@ -86,9 +97,63 @@ def _validade(valor: str) -> str | None:
     return _data(valor)
 
 
+_UF_POR_NOME = {
+    "ACRE": "AC", "ALAGOAS": "AL", "AMAPA": "AP", "AMAZONAS": "AM", "BAHIA": "BA",
+    "CEARA": "CE", "DISTRITOFEDERAL": "DF", "ESPIRITOSANTO": "ES", "GOIAS": "GO",
+    "MARANHAO": "MA", "MATOGROSSO": "MT", "MATOGROSSODOSUL": "MS", "MINASGERAIS": "MG",
+    "PARA": "PA", "PARAIBA": "PB", "PARANA": "PR", "PERNAMBUCO": "PE", "PIAUI": "PI",
+    "RIODEJANEIRO": "RJ", "RIOGRANDEDONORTE": "RN", "RIOGRANDEDOSUL": "RS",
+    "RONDONIA": "RO", "RORAIMA": "RR", "SANTACATARINA": "SC", "SAOPAULO": "SP",
+    "SERGIPE": "SE", "TOCANTINS": "TO",
+}  # fmt: skip
+_PREFIXO_ESTADO = re.compile(r"^ESTADOD[AEO]")
+
+
 def _uf(valor: str) -> str | None:
+    """Sigla, ou o nome do estado impresso por extenso ("ESTADO DE SÃO PAULO")."""
     bruto = valor.strip().upper()
-    return bruto if bruto in _UFS else None
+    if bruto in _UFS:
+        return bruto
+    chave = _PREFIXO_ESTADO.sub("", re.sub(r"[^A-Z]", "", _sem_acento(bruto)))
+    return _UF_POR_NOME.get(chave)
+
+
+# Institutos de identificação que aparecem antes da secretaria ("IIRGD.SSP.SP").
+_INSTITUTOS = frozenset({"IIRGD"})
+# Siglas que podem vir coladas à UF ("SSPSP"); as mesmas da tabela de órgãos das regras.
+_SIGLAS_COLADAS = frozenset({"SSP"})
+_SSP_POR_EXTENSO = re.compile(r"SECRETARIAD[AE](ESTADODA)?SEGURANCAPUBLICA")
+
+
+def _orgao_emissor(valor: str) -> str | None:
+    """SIGLA/UF canônico: "SSP/SP", "SSP-SP", "SSP SP", "SSPSP" e "IIRGD.SSP.SP" → "SSP/SP".
+
+    Sem UF identificada, só a sigla. Nome por extenso da secretaria de segurança vira SSP.
+    Formato desconhecido fica como texto (a regra do órgão decide se é verificável).
+    """
+    # Letras soltas formam uma sigla só: "S.S.P./RJ" → SSP, RJ.
+    texto = re.sub(r"\b([A-Z])\W+(?=[A-Z]\b)", r"\1", _sem_acento(valor))
+    tokens = re.findall(r"[A-Z0-9]+", texto)
+    if not tokens:
+        return None
+    if _SSP_POR_EXTENSO.search("".join(tokens)):
+        return "SSP"
+    uf: str | None = None
+    if len(tokens) >= 2 and tokens[-1] in _UFS:
+        uf, tokens = tokens[-1], tokens[:-1]
+    elif len(tokens) == 1 and tokens[0][-2:] in _UFS and tokens[0][:-2] in _SIGLAS_COLADAS:
+        uf, tokens = tokens[0][-2:], [tokens[0][:-2]]
+    while len(tokens) > 1 and tokens[0] in _INSTITUTOS:
+        tokens = tokens[1:]
+    sigla = " ".join(tokens)
+    return f"{sigla}/{uf}" if uf else sigla
+
+
+def _serie_ctps(valor: str) -> str | None:
+    casamento = re.fullmatch(r"(\d+)([A-Z]{2})?", _sem_separadores(valor))
+    if casamento is None or (casamento.group(2) and casamento.group(2) not in _UFS):
+        return None
+    return casamento.group(1)
 
 
 def _categoria_cnh(valor: str) -> str | None:
@@ -106,6 +171,8 @@ NORMALIZADORES: dict[TipoValor, Callable[[str], str | None]] = {
     TipoValor.UF: _uf,
     TipoValor.CATEGORIA_CNH: _categoria_cnh,
     TipoValor.VALIDADE: _validade,
+    TipoValor.ORGAO_EMISSOR: _orgao_emissor,
+    TipoValor.SERIE_CTPS: _serie_ctps,
 }
 
 
@@ -113,3 +180,15 @@ def normalizar(tipo: TipoValor, valor: str | None) -> str | None:
     if valor is None or "?" in valor or not valor.strip():
         return None
     return NORMALIZADORES[tipo](valor)
+
+
+def equivalentes(tipo: TipoValor, a: str | None, b: str | None) -> bool:
+    """Igualdade de valores já normalizados. Órgão emissor: a mesma sigla, com e sem a UF,
+    conta como igual (a UF só entra quando foi identificada no documento)."""
+    if a is None or b is None:
+        return False
+    if a == b:
+        return True
+    if tipo is TipoValor.ORGAO_EMISSOR and ("/" in a) != ("/" in b):
+        return a.split("/")[0] == b.split("/")[0]
+    return False

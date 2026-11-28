@@ -35,6 +35,7 @@ from app.core import decisao
 from app.core.erros import FalhaExtracao
 from app.core.pipeline import ResultadoPipeline
 from app.schemas.campos import Escrita, definicao
+from app.schemas.normalizacao import equivalentes
 from avaliacao import confianca, diagnostico
 from avaliacao.gabarito import ItemGabarito
 
@@ -261,8 +262,11 @@ def registrar(registros: Registros, item: ItemGabarito, resultado: ResultadoPipe
         vlm = preparados_vlm.get(nome)
         if esperado.tem_valor:
             alvo = defn.normalizar(esperado.valor) or (esperado.valor or "").strip().upper()
-            correto = devolvido is not None and devolvido.valor_normalizado == alvo
-            correto_vlm = vlm is not None and vlm.valor_normalizado == alvo
+            tipo = defn.tipo_valor
+            correto = devolvido is not None and equivalentes(
+                tipo, devolvido.valor_normalizado, alvo
+            )
+            correto_vlm = vlm is not None and equivalentes(tipo, vlm.valor_normalizado, alvo)
         anc = rastro.ancoragens.get(nome)
         rel = rastro.releituras.get(nome)
         efetiva = anc.status.value if anc else None
