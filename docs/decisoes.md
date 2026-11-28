@@ -678,3 +678,35 @@ em `gabarito/gabarito-ocr-v2/`).
      nunca preenche nem corrige a série (invariante 4). Descartado: derivar a série do CPF
      quando não lida, como na CTPS digital (na física o número pode ser independente do
      CPF, e um valor derivado entraria como lido). `VERSAO_SCHEMAS` passa a 0.5.
+
+## 2026-11-28 · Primeira rodada real e ancoragem
+
+Primeira rodada da esteira real (gpt-6.1-terra + gpt-6.1-sol, PaddleOCR medium) no lote de 6
+imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas na ancoragem.
+
+135. **Campos deduzidos são ancorados pelo texto de origem (opção "a" do responsável).**
+     Órgão e UF do RG (antigo e 2018–2022) e série e UF da CTPS física não têm rótulo próprio
+     no documento. A definição do campo declara a dedução (`DefinicaoCampo.deducao`) e a
+     ancoragem aceita o valor do VLM quando o texto de onde ele se deduz está no OCR, por
+     código determinístico (`confirmar_deducao`), sem exigir rótulo nem região:
+     - órgão: uma janela do OCR que normaliza para o mesmo órgão, só com sigla de órgão
+       conhecido (`SSP`); se o texto traz o órgão com UF, só essa forma vale
+       ("IIRGD.SSP" não confirma `SSP/RJ` dentro de "IIRGD.SSP.SP");
+     - UF do RG: o órgão com essa UF ("IIRGD.SSP.SP") ou "ESTADO DE <nome>"; a UF da
+       naturalidade ("CIDADE - SP") nunca confirma a de emissão;
+     - série e UF da CTPS: o carimbo "dígitos-UF".
+     A invariante 1 continua: o campo precisa de leitura `LEGIVEL` do VLM, desta
+     confirmação pelo OCR e das regras. Descartados: (b) tornar os campos informativos;
+     (c) manter, com todo RG antigo de SP em revisão.
+136. **Rótulo em duas linhas** ("REGISTRO" sobre "GERAL"): a busca de rótulos também
+     considera pares de trechos curtos empilhados e alinhados à esquerda.
+137. **Valor acima da linha do rótulo** (formulário com linha pontilhada): nova medida
+     `acima_max_alturas` na região de ancoragem, desligada no padrão e 3 alturas na CTPS
+     física (`ANCORAGEM_REGIOES`).
+138. **Aquecimento do OCR no avaliador:** o PaddleOCR é carregado antes da primeira leitura,
+     como a API faz no startup (a primeira leitura passava dos 30 s do tempo limite).
+139. **Teste do campo apagado sem campos deduzidos:** apagar um ponto da imagem não apaga a
+     informação de onde o campo se deduz, e devolver o valor deduzido não é alucinação.
+
+`VERSAO_SCHEMAS` passa a 0.6. Em aberto: documento cortado com todos os críticos visíveis
+(a CNH do lote foi recusada como `DOCUMENTO_CORTADO`).

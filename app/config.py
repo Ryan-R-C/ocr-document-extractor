@@ -66,6 +66,8 @@ class RegiaoAncoragem(BaseModel):
     abaixo_max_alturas: NonNegativeFloat = 3.0
     # Abaixo: quanto o valor pode começar antes do rótulo ou terminar depois dele.
     abaixo_folga_alturas: NonNegativeFloat = 8.0
+    # Linhas logo acima (formulário com linha pontilhada, como a CTPS física); 0 desliga.
+    acima_max_alturas: NonNegativeFloat = 0.0
 
 
 class LimiteProvider(BaseModel):
@@ -128,7 +130,9 @@ class Settings(BaseSettings):
     # --- Ancoragem e releitura -------------------------------------------------------------
     # Região padrão e ajustes por subtipo (chave: valor do enum Subtipo).
     ancoragem_regiao_padrao: RegiaoAncoragem = Field(default_factory=RegiaoAncoragem)
-    ancoragem_regioes: dict[str, RegiaoAncoragem] = Field(default_factory=dict)
+    ancoragem_regioes: dict[str, RegiaoAncoragem] = Field(
+        default_factory=lambda: {"CTPS_FISICA": RegiaoAncoragem(acima_max_alturas=3.0)}
+    )
     # Confusões do OCR, como pares letra-dígito. Só se aplicam ao texto do OCR e conforme o
     # tipo do campo: em campo numérico a letra do OCR conta como o dígito; em campo de texto,
     # o dígito do OCR conta como a letra; em alfanumérico, os dois sentidos.
