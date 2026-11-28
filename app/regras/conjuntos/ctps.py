@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from app.api.contrato import MotivoCampo, Subtipo
+from app.regras import digitos
 from app.regras.base import (
     Avaliacao,
     Contexto,
@@ -62,6 +63,38 @@ NUMERO_SERIE = Regra(
     subtipos=FISICA,
     campos=("numero_ctps", "serie_ctps"),
     funcao=_numero_serie,
+)
+
+
+def _cpf_confere(ctx: Contexto) -> Iterator[Avaliacao]:
+    """CTPS física com CPF impresso: nos modelos novos, número = 7 primeiros dígitos do CPF
+    e série = 4 seguintes. Só confere, nunca preenche nem corrige (invariante 4).
+
+    Se um dos dois bate com o CPF, o documento é do modelo novo e o outro também precisa
+    bater; se nenhum bate, é modelo antigo (número próprio) e a regra não se aplica.
+    """
+    cpf = ctx.norm("cpf")
+    if cpf is None or not digitos.cpf_valido(cpf):
+        return
+    numero, serie = ctx.norm("numero_ctps"), ctx.norm("serie_ctps")
+    num_ok, serie_ok = numero == cpf[:7], serie == cpf[7:11]
+    if num_ok and serie_ok:
+        yield valido("numero_ctps", "confere_cpf")
+        yield valido("serie_ctps", "confere_cpf")
+    elif num_ok and serie is not None:
+        yield suspeito("serie_ctps", MotivoCampo.VALOR_INCOERENTE, "serie_difere_do_cpf")
+    elif serie_ok and numero is not None:
+        yield suspeito("numero_ctps", MotivoCampo.VALOR_INCOERENTE, "numero_difere_do_cpf")
+
+
+CPF_CONFERE = Regra(
+    id="ctps_fisica.cpf_confere",
+    versao="1",
+    descricao="Modelo novo: número e série iguais aos 7 + 4 primeiros dígitos do CPF impresso",
+    fonte="responsável, 2026-11-28 (decisão 134) [confirmar a partir de quando vale]",
+    subtipos=FISICA,
+    campos=("numero_ctps", "serie_ctps"),
+    funcao=_cpf_confere,
 )
 
 
@@ -205,4 +238,4 @@ CBO = Regra(
     funcao=_cbo,
 )
 
-REGRAS = [NUMERO_SERIE, CNPJ_ALFANUMERICO, DATAS_CONTRATO, MOEDA_SALARIO, CBO]
+REGRAS = [NUMERO_SERIE, CPF_CONFERE, CNPJ_ALFANUMERICO, DATAS_CONTRATO, MOEDA_SALARIO, CBO]

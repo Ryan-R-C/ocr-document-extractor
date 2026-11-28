@@ -20,7 +20,7 @@ from app.api.contrato import (
 from app.providers.interfaces import QualidadeCaptura, Rotacao
 from app.schemas.normalizacao import TipoValor, normalizar
 
-VERSAO_SCHEMAS = "0.4"
+VERSAO_SCHEMAS = "0.5"
 
 
 class Verificador(StrEnum):
@@ -166,6 +166,9 @@ CAMPOS_POR_SUBTIPO: dict[Subtipo, tuple[DefinicaoCampo, ...]] = {
         _c("numero_ctps", T.DIGITOS, "NÚMERO"),
         _c("serie_ctps", T.SERIE_CTPS, "SÉRIE"),
         _c("uf_ctps", T.UF, "UF"),
+        # Nas CTPS físicas mais novas, número e série são o CPF (7 + 4 dígitos): o CPF
+        # impresso serve só para conferir os dois (regra ctps_fisica.cpf_confere).
+        _i("cpf", T.CPF, "CPF", dv=V.CPF),
         _i("nome", T.TEXTO, "NOME"),
         _i("data_nascimento", T.DATA, "DATA DE NASCIMENTO"),
         _i("data_emissao", T.DATA, "DATA DE EMISSÃO"),
