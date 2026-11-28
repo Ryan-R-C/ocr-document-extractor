@@ -710,3 +710,12 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
 
 `VERSAO_SCHEMAS` passa a 0.6. Em aberto: documento cortado com todos os críticos visíveis
 (a CNH do lote foi recusada como `DOCUMENTO_CORTADO`).
+140. **Prompt: exceção estreita para órgão e UF emissora.** Os prompts de extração
+     (`leitura_visual.md`, `extracao.md`) proíbem deduzir um campo de outro; o modelo
+     devolvia órgão e UF do verso do RG antigo como `AUSENTE`, contra a decisão 129. Nova
+     exceção: órgão e UF sem campo próprio podem ser identificados pelo nome ou sigla do órgão
+     impressos (cabeçalho ou assinatura de quem emite), transcritos como aparecem e com
+     `rotulo_visto` vazio. Sem exemplo de valor (invariante 7). Conferido no lote real de 6
+     imagens (invariante 12): aprovados 2 → 3, críticos aprovados 7 → 10, erro escapado 0 →
+     0, alucinação 0 → 0; o modo medição (só o VLM) teve 1 erro em 18 críticos, barrado pela
+     esteira. A amostra é pequena demais para demonstrar a meta (limite superior 25,9%).
