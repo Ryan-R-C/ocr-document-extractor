@@ -201,6 +201,10 @@ class Settings(BaseSettings):
     qualidade_nitidez_min: Annotated[float, Field(ge=0)] = 15.0
     qualidade_reflexo_max: Annotated[float, Field(ge=0, le=1)] = 0.08
     qualidade_corte_max: Annotated[float, Field(ge=0, le=1)] = 0.2
+    # Documento cortado segue pela esteira (decisão 141): se o corte esconder um campo
+    # crítico, a decisão já manda para revisão (AUSENTE) ou 422 (ILEGIVEL). Com true, volta a
+    # ser 422 DOCUMENTO_CORTADO já no pré-processamento.
+    qualidade_corte_reprova: bool = False
     # Heurísticas de captura (só sinalizam) e como combiná-las com a classificação do VLM.
     captura_copia_saturacao_max: Annotated[float, Field(ge=0)] = 10.0
     captura_print_repetidos_min: Annotated[float, Field(ge=0, le=1)] = 0.6

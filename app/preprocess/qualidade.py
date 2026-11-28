@@ -27,6 +27,9 @@ class AvaliacaoQualidade:
     nitidez: float | None = None
     reflexo: float | None = None
     corte: float | None = None
+    # Contorno colado na borda além do limite (registrado na auditoria; reprova só com
+    # QUALIDADE_CORTE_REPROVA).
+    cortado: bool = False
     documento_encontrado: bool | None = None
     reprovacoes: list[MotivoErroDetalhado] = field(default_factory=list)
     implementado: bool = IMPLEMENTADO
@@ -88,6 +91,7 @@ def avaliar(
     nitidez = medir_nitidez(cinza)
     reflexo = medir_reflexo(cinza)
     corte = documento.perimetro_na_borda
+    cortado = corte > settings.qualidade_corte_max
 
     reprovacoes: list[MotivoErroDetalhado] = []
     if conteudo < settings.qualidade_conteudo_min:
@@ -97,13 +101,14 @@ def avaliar(
             reprovacoes.append(MotivoErroDetalhado(codigo=MotivoErro.IMAGEM_DESFOCADA))
         if reflexo > settings.qualidade_reflexo_max:
             reprovacoes.append(MotivoErroDetalhado(codigo=MotivoErro.REFLEXO_EXCESSIVO))
-        if corte > settings.qualidade_corte_max:
+        if cortado and settings.qualidade_corte_reprova:
             reprovacoes.append(MotivoErroDetalhado(codigo=MotivoErro.DOCUMENTO_CORTADO))
     return AvaliacaoQualidade(
         conteudo=conteudo,
         nitidez=nitidez,
         reflexo=reflexo,
         corte=corte,
+        cortado=cortado,
         documento_encontrado=documento.encontrado,
         reprovacoes=reprovacoes,
     )

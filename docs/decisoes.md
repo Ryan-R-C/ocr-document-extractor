@@ -719,3 +719,10 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      imagens (invariante 12): aprovados 2 → 3, críticos aprovados 4 → 10, erro escapado 0 →
      0, alucinação 0 → 0; o modo medição (só o VLM) teve 1 erro em 18 críticos, barrado pela
      esteira. A amostra é pequena demais para demonstrar a meta (limite superior 25,9%).
+141. **Documento cortado segue pela esteira (responsável, 2026-11-28).** O corte (contorno
+     colado na borda além de `QUALIDADE_CORTE_MAX`) deixa de reprovar no pré-processamento:
+     fica registrado na auditoria (`AvaliacaoQualidade.cortado`) e a decisão de sempre
+     cuida do que o corte esconder (crítico `AUSENTE` → revisão; `ILEGIVEL` → 422). Caso
+     real: a CNH do primeiro lote tinha o rodapé do verso cortado, com todos os críticos
+     visíveis e ancorados. `QUALIDADE_CORTE_REPROVA=true` volta ao 422 `DOCUMENTO_CORTADO`,
+     que continua no contrato. Descartado: manter o 422 por padrão.
