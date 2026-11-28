@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 from datetime import date, timedelta
 from typing import Any
 
@@ -599,6 +600,40 @@ def test_ctps_fisica_numero_e_serie(
     r = validar(Subtipo.CTPS_FISICA, numero_ctps=numero, serie_ctps=serie, uf_ctps="SP")
     assert r.por_campo["numero_ctps"] is esperado_numero
     assert r.por_campo["serie_ctps"] is esperado_serie
+
+
+def test_ctps_fisica_confere_numero_e_serie_com_o_cpf() -> None:
+    c = re.sub(r"\D", "", cpf(5))
+    n, s = c[:7], c[7:11]
+    outro_n = f"{(int(n) + 1) % 10**7:07d}"
+    outra_s = f"{(int(s) + 1) % 10**4:04d}"
+
+    def rodar(numero: str, serie: str, cpf_impresso: str | None = c) -> motor.ResultadoValidacao:
+        return validar(
+            Subtipo.CTPS_FISICA,
+            numero_ctps=numero,
+            serie_ctps=serie,
+            uf_ctps="SP",
+            cpf=cpf_impresso,
+        )
+
+    ok = rodar(n, s)
+    assert ok.por_campo["numero_ctps"] is V and ok.por_campo["serie_ctps"] is V
+    assert any(r.id == "ctps_fisica.cpf_confere" for r in ok.regras_aplicadas)
+    # Número confere: modelo novo, então a série também precisa conferir.
+    r = rodar(n, outra_s)
+    assert r.por_campo["serie_ctps"] is S
+    assert r.motivos["serie_ctps"] == [MotivoCampo.VALOR_INCOERENTE]
+    r = rodar(outro_n, s)
+    assert r.por_campo["numero_ctps"] is S
+    # Nenhum confere: modelo antigo, número próprio; a regra não se aplica.
+    r = rodar("91032", "00359")
+    assert r.por_campo["numero_ctps"] is V and r.por_campo["serie_ctps"] is V
+    # CPF com dígito inválido ou ausente não serve de referência.
+    r = rodar(n, outra_s, cpf_impresso=troca_ultimo(c))
+    assert r.por_campo["serie_ctps"] is V
+    r = rodar(n, outra_s, cpf_impresso=None)
+    assert r.por_campo["serie_ctps"] is V
 
 
 @pytest.mark.parametrize(("admissao", "esperado"), [(date(2026, 7, 30), S), (date(2026, 7, 31), V)])

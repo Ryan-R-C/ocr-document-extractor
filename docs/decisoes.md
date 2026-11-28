@@ -669,3 +669,12 @@ em `gabarito/gabarito-ocr-v2/`).
      teria 1 item e não serviria para o número final).
 
 `VERSAO_SCHEMAS` passa a 0.4.
+134. **CPF impresso confere número e série da CTPS física, sem preencher.** Nas CTPS físicas
+     mais novas, número = 7 primeiros dígitos do CPF e série = 4 seguintes. A CTPS física
+     ganha o campo informativo `cpf` (com dígito verificador) e a regra
+     `ctps_fisica.cpf_confere`: com CPF válido, se número e série batem, os dois ficam
+     confirmados; se só um bate (modelo novo), o outro fica `SUSPEITO`
+     (`VALOR_INCOERENTE`); se nenhum bate, é modelo antigo e a regra não se aplica. O CPF
+     nunca preenche nem corrige a série (invariante 4). Descartado: derivar a série do CPF
+     quando não lida, como na CTPS digital (na física o número pode ser independente do
+     CPF, e um valor derivado entraria como lido). `VERSAO_SCHEMAS` passa a 0.5.
