@@ -20,7 +20,7 @@ from app.api.contrato import (
 from app.providers.interfaces import QualidadeCaptura, Rotacao
 from app.schemas.normalizacao import TipoValor, normalizar
 
-VERSAO_SCHEMAS = "0.5"
+VERSAO_SCHEMAS = "0.6"
 
 
 class Verificador(StrEnum):
@@ -41,6 +41,19 @@ class Escrita(StrEnum):
     MANUSCRITO = "MANUSCRITO"
 
 
+class Deducao(StrEnum):
+    """Campo sem rótulo próprio, identificado a partir de outro texto impresso (decisão 135).
+
+    A ancoragem aceita o valor quando o texto de origem está no OCR (código determinístico,
+    `app/core/ancoragem.py`), sem exigir rótulo nem região.
+    """
+
+    ORGAO = "ORGAO"  # "IIRGD.SSP.SP", "SSP/SP", "Secretaria da Segurança Pública"
+    UF_DO_ORGAO_OU_ESTADO = "UF_DO_ORGAO_OU_ESTADO"  # "IIRGD.SSP.SP", "Estado de São Paulo"
+    SERIE_DO_CARIMBO = "SERIE_DO_CARIMBO"  # série da CTPS no carimbo "00359-SP"
+    UF_DO_CARIMBO = "UF_DO_CARIMBO"  # UF da CTPS no carimbo "00359-SP"
+
+
 @dataclass(frozen=True)
 class DefinicaoCampo:
     nome: str
@@ -49,6 +62,7 @@ class DefinicaoCampo:
     rotulos: tuple[str, ...] = ()
     escrita: Escrita = Escrita.IMPRESSO
     verificador: Verificador | None = None
+    deducao: Deducao | None = None
 
     def normalizar(self, valor: str | None) -> str | None:
         return normalizar(self.tipo_valor, valor)
@@ -60,8 +74,9 @@ def _c(
     *rotulos: str,
     escrita: Escrita = Escrita.IMPRESSO,
     dv: Verificador | None = None,
+    deducao: Deducao | None = None,
 ) -> DefinicaoCampo:
-    return DefinicaoCampo(nome, True, tipo, rotulos, escrita, dv)
+    return DefinicaoCampo(nome, True, tipo, rotulos, escrita, dv, deducao)
 
 
 def _i(
@@ -70,8 +85,9 @@ def _i(
     *rotulos: str,
     escrita: Escrita = Escrita.IMPRESSO,
     dv: Verificador | None = None,
+    deducao: Deducao | None = None,
 ) -> DefinicaoCampo:
-    return DefinicaoCampo(nome, False, tipo, rotulos, escrita, dv)
+    return DefinicaoCampo(nome, False, tipo, rotulos, escrita, dv, deducao)
 
 
 T = TipoValor
@@ -85,8 +101,14 @@ _FILIACAO = (
 
 _RG_CRITICOS = (
     _c("numero_rg", T.ALFANUMERICO, "REGISTRO GERAL", "RG", dv=V.RG_SP),
-    _c("orgao_emissor", T.ORGAO_EMISSOR, "ÓRGÃO EXPEDIDOR", "EXPEDIDOR"),
-    _c("uf_emissao", T.UF, "UF"),
+    _c(
+        "orgao_emissor",
+        T.ORGAO_EMISSOR,
+        "ÓRGÃO EXPEDIDOR",
+        "EXPEDIDOR",
+        deducao=Deducao.ORGAO,
+    ),
+    _c("uf_emissao", T.UF, "UF", deducao=Deducao.UF_DO_ORGAO_OU_ESTADO),
     _c("data_expedicao", T.DATA, "DATA DE EXPEDIÇÃO", "EXPEDIÇÃO"),
     _c("nome", T.TEXTO, "NOME"),
     _c("data_nascimento", T.DATA, "DATA DE NASCIMENTO", "NASCIMENTO"),
@@ -164,8 +186,8 @@ CAMPOS_POR_SUBTIPO: dict[Subtipo, tuple[DefinicaoCampo, ...]] = {
     Subtipo.CPF_DIGITAL: _CPF_CAMPOS,
     Subtipo.CTPS_FISICA: (
         _c("numero_ctps", T.DIGITOS, "NÚMERO"),
-        _c("serie_ctps", T.SERIE_CTPS, "SÉRIE"),
-        _c("uf_ctps", T.UF, "UF"),
+        _c("serie_ctps", T.SERIE_CTPS, "SÉRIE", deducao=Deducao.SERIE_DO_CARIMBO),
+        _c("uf_ctps", T.UF, "UF", deducao=Deducao.UF_DO_CARIMBO),
         # Nas CTPS físicas mais novas, número e série são o CPF (7 + 4 dígitos): o CPF
         # impresso serve só para conferir os dois (regra ctps_fisica.cpf_confere).
         _i("cpf", T.CPF, "CPF", dv=V.CPF),

@@ -126,6 +126,11 @@ async def avaliar(
         assert config.orcamento_brl is not None
         guarda = GuardaOrcamento(esteira.deps.leitor_visual, config.orcamento_brl)
         esteira.deps = dataclasses.replace(esteira.deps, leitor_visual=guarda)
+    # Carrega o OCR antes da primeira leitura (como a API faz no startup): o carregamento
+    # do PaddleOCR passa do tempo limite de uma chamada e derrubaria o primeiro documento.
+    aquecer = getattr(esteira.deps.leitor_texto, "aquecer", None)
+    if settings.leitor_texto_aquecer and callable(aquecer):
+        await asyncio.to_thread(aquecer)
     inicio = agora or datetime.now(UTC)
     relogio = time.perf_counter()
 

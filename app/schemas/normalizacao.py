@@ -121,7 +121,8 @@ def _uf(valor: str) -> str | None:
 # Institutos de identificação que aparecem antes da secretaria ("IIRGD.SSP.SP").
 _INSTITUTOS = frozenset({"IIRGD"})
 # Siglas que podem vir coladas à UF ("SSPSP"); as mesmas da tabela de órgãos das regras.
-_SIGLAS_COLADAS = frozenset({"SSP"})
+SIGLAS_ORGAO = frozenset({"SSP"})
+_SIGLAS_COLADAS = SIGLAS_ORGAO
 _SSP_POR_EXTENSO = re.compile(r"SECRETARIAD[AE](ESTADODA)?SEGURANCAPUBLICA")
 
 

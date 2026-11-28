@@ -19,8 +19,10 @@ from typing import Literal, Protocol
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
 
+from app.api.contrato import Subtipo
 from app.core.ancoragem import chave
 from app.providers.interfaces import Caixa, Imagem, LeitorTexto, Palavra
+from app.schemas.campos import definicao
 from avaliacao.gabarito import ItemGabarito, ValorGabarito
 
 Metodo = Literal["borrar", "apagar"]
@@ -97,6 +99,11 @@ class ResultadoVariantes:
     pulados_formato: int = 0
 
 
+def _deduzido(subtipo: Subtipo, nome: str) -> bool:
+    defn = definicao(subtipo, nome)
+    return defn is not None and defn.deducao is not None
+
+
 async def gerar_variantes(
     itens: Sequence[ItemGabarito],
     dir_gabarito: Path,
@@ -118,8 +125,14 @@ async def gerar_variantes(
             resultado.pulados_formato += 1
             continue
         original = await asyncio.to_thread(_abrir, caminho)
+        # Campos deduzidos de outro texto (decisão 135) ficam de fora: apagar um ponto da
+        # imagem não apaga a informação, e devolver o valor deduzido não é alucinação.
         candidatos = sorted(
-            (n for n in item.campos_criticos() if n in item.campos and item.campos[n].tem_valor),
+            (
+                n
+                for n in item.campos_criticos()
+                if n in item.campos and item.campos[n].tem_valor and not _deduzido(item.subtipo, n)
+            ),
             key=lambda n: hashlib.sha256(f"{item.sha256}|{n}".encode()).hexdigest(),
         )
         gerados = 0
