@@ -1,13 +1,43 @@
-"""Gabarito sintético: bytes determinísticos. Só dados sintéticos."""
+"""Gabarito sintético: bytes determinísticos e os casos que o primeiro lote real mostrou
+(campos deduzidos, carimbo da CTPS física, órgão "IIRGD.SSP.<UF>", campo borrado e documento
+cortado). Só dados sintéticos."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import re
 from pathlib import Path
 
+import cv2
+import numpy as np
+import pytest
 from PIL import Image
 
+from app.api.contrato import MotivoErro, StatusDocumento, StatusLeitura, Subtipo
+from app.config import Settings
+from app.core import ancoragem as anc
+from app.core.erros import FalhaExtracao
+from app.core.pipeline import ResultadoPipeline
+from app.montagem import criar_esteira
+from app.preprocess import documento, qualidade
+from app.providers.fake import gravacoes
+from app.providers.fake.gravacoes import Gravacao
+from app.providers.interfaces import (
+    Caixa,
+    CampoLido,
+    LeituraTexto,
+    MetricasChamada,
+    ModoChamada,
+    Palavra,
+)
+from app.regras import digitos
+from app.schemas.campos import definicao, nomes_criticos
 from avaliacao import sintetico
+from avaliacao.executor import _processar
+from avaliacao.gabarito import ItemGabarito, ler_manifesto
+
+ANCORADO = anc.StatusAncoragem.ANCORADO
 
 
 def _hashes(pasta: Path) -> dict[str, str]:
@@ -29,3 +59,245 @@ def test_mesma_semente_gera_os_mesmos_bytes_em_qualquer_ordem(tmp_path: Path) ->
     assert len(a) == 1 + 2 * 12  # manifesto, imagens e gravações
     sintetico.gerar(tmp_path / "c", quantidade=12, semente=12)
     assert _hashes(tmp_path / "c") != a
+
+
+# --- Casos do gabarito sintético -----------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def gabarito(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    destino = tmp_path_factory.mktemp("sintetico")
+    sintetico.gerar(destino, quantidade=24)  # os 24 primeiros do `make gabarito-sintetico`
+    return destino
+
+
+@pytest.fixture(scope="module")
+def itens(gabarito: Path) -> list[ItemGabarito]:
+    return ler_manifesto(gabarito / "manifesto.jsonl")
+
+
+@pytest.fixture(scope="module")
+def resultados(gabarito: Path, itens: list[ItemGabarito]) -> dict[str, ResultadoPipeline]:
+    settings = Settings(
+        _env_file=None,
+        leitor_visual_provider="fake",
+        leitor_texto_provider="fake",
+        localizador_provider="ocr",
+        fake_gravacoes_dir=str(gabarito / "gravacoes"),
+    )
+    esteira = criar_esteira(settings)
+    return {
+        i.arquivo: asyncio.run(_processar(esteira, gabarito, i, ModoChamada.PADRAO)) for i in itens
+    }
+
+
+def _gravacao(gabarito: Path, item: ItemGabarito) -> Gravacao:
+    gravacao = gravacoes.carregar(gabarito / "gravacoes", item.sha256)
+    assert gravacao is not None
+    assert gravacao.leitura_visual is not None and gravacao.leitura_texto is not None
+    return gravacao
+
+
+def _ocr(gravacao: Gravacao) -> LeituraTexto:
+    assert gravacao.leitura_texto is not None
+    return LeituraTexto(
+        palavras=[
+            Palavra(p.id, p.texto, Caixa(*p.caixa), p.confianca)
+            for p in gravacao.leitura_texto.palavras
+        ],
+        resposta_bruta={},
+        metricas=MetricasChamada(provider="t", modelo="t", etapa="leitura_texto"),
+    )
+
+
+def _confirma(item: ItemGabarito, nome: str, valor: str, gravacao: Gravacao) -> str | None:
+    """A fonte da dedução (decisão 135) que o OCR gravado oferece para `valor`."""
+    defn = definicao(item.subtipo, nome)
+    assert defn is not None and defn.deducao is not None
+    candidatos = anc.trechos(_ocr(gravacao).palavras, 8)
+    achado = anc.confirmar_deducao(defn, valor, candidatos)
+    return achado[1] if achado else None
+
+
+def _de(itens: list[ItemGabarito], origem: str) -> list[ItemGabarito]:
+    return [i for i in itens if i.origem == f"sintetico:{origem}"]
+
+
+def test_todos_os_subtipos_e_casos_fixos(itens: list[ItemGabarito]) -> None:
+    assert {i.subtipo for i in itens} == set(Subtipo) - {Subtipo.NAO_IDENTIFICADO}
+    for origem in ("frente", "contrato", "cortado", "ilegivel_borrado", "uf_da_naturalidade"):
+        assert _de(itens, origem), origem
+
+
+def test_ctps_fisica_numero_acima_da_linha_e_serie_no_carimbo(
+    gabarito: Path, itens: list[ItemGabarito]
+) -> None:
+    paginas = [
+        i for i in itens if i.subtipo is Subtipo.CTPS_FISICA and i.campos["numero_ctps"].tem_valor
+    ]
+    regiao_ctps = anc.ParametrosAncoragem.de(Settings(_env_file=None), "CTPS_FISICA")
+    regiao_padrao = anc.ParametrosAncoragem.de(Settings(_env_file=None), "CNH")
+    modelos = set()
+    for item in paginas:
+        numero, serie, uf = (item.campos[n].valor for n in ("numero_ctps", "serie_ctps", "uf_ctps"))
+        assert numero and serie and uf
+        # Decisão 131: no gabarito, número e série só com dígitos; a UF vem do carimbo.
+        assert numero.isdigit() and serie.isdigit() and uf == item.uf.value
+        gravacao = _gravacao(gabarito, item)
+        assert gravacao.leitura_visual is not None
+        lidos = gravacao.leitura_visual.campos
+        # O VLM transcreve o carimbo como está, sem rótulo próprio (campo deduzido).
+        if item.origem == "sintetico:exato":
+            assert lidos["serie_ctps"].texto_literal == f"{serie}-{uf}"
+        assert lidos["serie_ctps"].rotulo_visto == lidos["uf_ctps"].rotulo_visto == ""
+        textos = [p.texto for p in _ocr(gravacao).palavras]
+        assert f"{serie}-{uf}" in textos and "UF" not in textos
+        assert _confirma(item, "serie_ctps", serie, gravacao) == "carimbo"
+        assert _confirma(item, "uf_ctps", uf, gravacao) == "carimbo"
+        # O número fica acima da linha do rótulo: só a região "acima" da CTPS física ancora.
+        lido = CampoLido(StatusLeitura.LEGIVEL, "Número", numero)
+        defn = definicao(Subtipo.CTPS_FISICA, "numero_ctps")
+        assert defn is not None
+        r = anc.ancorar_campo(defn, lido, _ocr(gravacao), regiao_ctps)
+        assert (r.status, r.detalhe) == (ANCORADO, "exato")
+        assert r.caixa_rotulo is not None and r.caixa_valor is not None
+        assert r.caixa_valor.y + r.caixa_valor.altura <= r.caixa_rotulo.y
+        r = anc.ancorar_campo(defn, lido, _ocr(gravacao), regiao_padrao)
+        assert r.status is not ANCORADO
+        # Modelo novo: CPF impresso, número = 7 primeiros dígitos e série = 4 seguintes.
+        cpf = item.campos["cpf"]
+        if cpf.tem_valor:
+            assert cpf.valor is not None
+            d = re.sub(r"\D", "", cpf.valor)
+            assert (numero, serie) == (d[:7], d[7:11])
+        modelos.add(cpf.tem_valor)
+    assert modelos == {True, False}
+
+
+def test_rg_antigo_orgao_e_uf_identificados_no_documento(
+    gabarito: Path, itens: list[ItemGabarito]
+) -> None:
+    rgs = [i for i in itens if i.subtipo is Subtipo.RG_ANTIGO]
+    assert {i.lado.value for i in rgs} == {"FRENTE", "VERSO"}
+    assert {i.uf.value == "SP" for i in rgs if i.lado.value == "VERSO"} == {True, False}
+    for item in rgs:
+        uf = item.uf.value
+        # Decisão 129: o órgão identificado vale SSP/<UF>, e a UF, a do órgão ou do estado.
+        assert item.campos["orgao_emissor"].valor == f"SSP/{uf}"
+        assert item.campos["uf_emissao"].valor == uf
+        gravacao = _gravacao(gabarito, item)
+        assert gravacao.leitura_visual is not None
+        lidos = gravacao.leitura_visual.campos
+        assert lidos["orgao_emissor"].rotulo_visto == lidos["uf_emissao"].rotulo_visto == ""
+        textos = " ".join(p.texto for p in _ocr(gravacao).palavras)
+        # Nenhum campo "órgão expedidor" nem "UF" impresso.
+        assert "EXPEDIDOR" not in textos.upper() and " UF " not in f" {textos} "
+        assert _confirma(item, "orgao_emissor", f"SSP/{uf}", gravacao) == "orgao"
+        if item.lado.value == "FRENTE":
+            assert "SECRETARIA DA SEGURANCA PUBLICA" in textos and "ESTADO D" in textos
+            assert _confirma(item, "uf_emissao", uf, gravacao) == "estado"
+            outros = [n for n in item.campos if n not in ("orgao_emissor", "uf_emissao")]
+            assert all(item.campos[n].status == "AUSENTE" for n in outros)
+            continue
+        assert f"IIRGD.SSP.{uf}" in textos
+        assert _confirma(item, "uf_emissao", uf, gravacao) == "orgao"
+        numero = item.campos["numero_rg"].valor
+        if uf == "SP" and numero:
+            assert digitos.rg_sp_valido(re.sub(r"[.\-]", "", numero))
+        naturalidade = item.campos["naturalidade"].valor
+        if naturalidade:
+            uf_nat = naturalidade.rsplit(" ", 1)[-1]
+            if uf_nat != uf:
+                # A UF da naturalidade nunca confirma a de emissão (decisão 135).
+                assert _confirma(item, "uf_emissao", uf_nat, gravacao) is None
+
+
+def _laplaciano(imagem: Image.Image, caixa: tuple[int, int, int, int]) -> float:
+    x, y, w, h = caixa
+    cinza = np.asarray(imagem.convert("L").crop((x, y, x + w, y + h)), dtype=np.uint8)
+    return float(cv2.Laplacian(cinza, cv2.CV_64F).var())
+
+
+def test_campo_critico_borrado_de_verdade_e_ilegivel(
+    gabarito: Path, itens: list[ItemGabarito], resultados: dict[str, ResultadoPipeline]
+) -> None:
+    for item in _de(itens, "ilegivel_borrado"):
+        [nome] = [n for n, v in item.campos.items() if v.status == "ILEGIVEL"]
+        assert nome in nomes_criticos(item.subtipo)
+        gravacao = _gravacao(gabarito, item)
+        assert gravacao.leitura_visual is not None
+        assert gravacao.leitura_visual.campos[nome].status is StatusLeitura.ILEGIVEL
+        imagem = Image.open(gabarito / item.arquivo)
+        legivel = next(n for n, v in item.campos.items() if v.caixa and n != nome)
+        # A caixa do campo (do localizador gravado) mostra só borrão; o OCR não lê nada lá.
+        assert _laplaciano(imagem, gravacao.caixas[nome]) < 0.1 * _laplaciano(
+            imagem, gravacao.caixas[legivel]
+        )
+        x, y, w, h = gravacao.caixas[nome]
+        assert gravacao.leitura_texto is not None
+        assert not any(
+            x <= p.caixa[0] + p.caixa[2] / 2 <= x + w and y <= p.caixa[1] + p.caixa[3] / 2 <= y + h
+            for p in gravacao.leitura_texto.palavras
+        )
+        falha = resultados[item.arquivo].falha
+        assert isinstance(falha, FalhaExtracao)
+        assert [(m.codigo, m.campo) for m in falha.motivos] == [
+            (MotivoErro.CAMPO_CRITICO_ILEGIVEL, nome)
+        ]
+
+
+def test_documento_cortado_segue_pela_esteira(
+    gabarito: Path, itens: list[ItemGabarito], resultados: dict[str, ResultadoPipeline]
+) -> None:
+    settings = Settings(_env_file=None)
+    for item in itens:
+        imagem = Image.open(gabarito / item.arquivo).convert("RGB")
+        local = documento.localizar(imagem, settings)
+        avaliacao = qualidade.avaliar(imagem, local, settings)
+        # Nada é recortado (as caixas gravadas valem para a imagem inteira) e só o cartão
+        # que sai pela borda fica marcado como cortado.
+        assert not local.encontrado
+        assert avaliacao.cortado is (item.origem == "sintetico:cortado"), item.arquivo
+        assert avaliacao.reprovacoes == []
+    for item in _de(itens, "cortado"):
+        resultado = resultados[item.arquivo]
+        assert resultado.resposta is not None and resultado.rastro.qualidade is not None
+        assert resultado.rastro.qualidade.cortado
+        for nome in nomes_criticos(item.subtipo):
+            assert resultado.rastro.ancoragens[nome].status is ANCORADO, nome
+
+
+def test_desfechos_dos_casos_novos(
+    itens: list[ItemGabarito], resultados: dict[str, ResultadoPipeline]
+) -> None:
+    for item in _de(itens, "frente"):
+        resposta = resultados[item.arquivo].resposta
+        assert resposta is not None and resposta.status is StatusDocumento.REVISAO
+        ancoragens = resultados[item.arquivo].rastro.ancoragens
+        assert ancoragens["orgao_emissor"].detalhe == "deduzido:orgao"
+        assert ancoragens["uf_emissao"].detalhe == "deduzido:estado"
+    for item in _de(itens, "contrato"):
+        falha = resultados[item.arquivo].falha
+        assert isinstance(falha, FalhaExtracao)
+        assert [m.codigo for m in falha.motivos] == [MotivoErro.LADO_SEM_DADOS]
+    for item in _de(itens, "uf_da_naturalidade"):
+        resultado = resultados[item.arquivo]
+        assert resultado.resposta is not None
+        assert resultado.resposta.status is StatusDocumento.REVISAO
+        assert resultado.rastro.ancoragens["uf_emissao"].status is not ANCORADO
+        assert resultado.resposta.campos["uf_emissao"].valor_normalizado != item.uf.value
+    detalhes = {r.detalhe for res in resultados.values() for r in res.rastro.ancoragens.values()}
+    assert {"deduzido:orgao", "deduzido:estado", "deduzido:carimbo"} <= detalhes
+    # Leitura exata nos layouts novos: aprovado; só o RG fora de SP (sem dígito verificador,
+    # número NAO_VERIFICAVEL) fica em revisão.
+    novos = {Subtipo.RG_ANTIGO, Subtipo.CTPS_FISICA, Subtipo.CPF_COMPROVANTE, Subtipo.CPF_DIGITAL}
+    exatos = [i for i in _de(itens, "exato") if i.subtipo in novos]
+    assert {i.subtipo for i in exatos} >= {Subtipo.RG_ANTIGO, Subtipo.CTPS_FISICA}
+    for item in exatos:
+        resposta = resultados[item.arquivo].resposta
+        assert resposta is not None
+        if item.subtipo is Subtipo.RG_ANTIGO and item.uf.value != "SP":
+            assert resposta.status is StatusDocumento.REVISAO
+            assert resposta.campos["numero_rg"].status_validacao.value == "NAO_VERIFICAVEL"
+        else:
+            assert resposta.status is StatusDocumento.APROVADO, item.arquivo

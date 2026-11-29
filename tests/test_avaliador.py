@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from app.api.contrato import StatusLeitura
+from app.api.contrato import StatusLeitura, Subtipo
 from app.config import Settings
 from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import CampoGravado, PalavraGravada
@@ -346,7 +346,11 @@ def test_relatorio_de_estratificacao(gabarito: Path) -> None:
     assert resumo["celulas_vazias"] > 0  # o sintético usa poucas UFs de propósito
     assert resumo["celulas_com_poucos"] > 0
     assert sum(c["total"] for c in relatorio["celulas"]) == len(itens)
-    assert "CTPS_FISICA" in resumo["subtipos_sem_exemplo"]
+    # O sintético tem todos os subtipos; sem os da CTPS física, o relatório aponta a falta.
+    assert resumo["subtipos_sem_exemplo"] == []
+    sem_ctps_fisica = [i for i in itens if i.subtipo is not Subtipo.CTPS_FISICA]
+    faltando = estratificacao.gerar(sem_ctps_fisica, minimo=5)["resumo"]["subtipos_sem_exemplo"]
+    assert faltando == ["CTPS_FISICA"]
     texto = estratificacao.markdown(relatorio)
     assert "## CPF_CARTAO" in texto and "| TO |" in texto
 
