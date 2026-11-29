@@ -23,7 +23,7 @@ from avaliacao.estimativa import (
     estimar,
 )
 from avaliacao.executor import ConfigAvaliacao, avaliar
-from avaliacao.gabarito import ler_manifesto
+from avaliacao.gabarito import ItemGabarito, ValorGabarito, ler_manifesto
 from avaliacao.metricas import PLANO_TOKENS_SAIDA
 
 
@@ -89,6 +89,40 @@ def sem_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # --- Contagens por desenho --------------------------------------------------------------------
+
+
+def test_variantes_sem_campos_deduzidos(tmp_path: Path) -> None:
+    """Órgão e UF deduzidos do cabeçalho não são apagados (decisão 139): a estimativa conta
+    as mesmas variantes que o campo apagado gera, nenhuma nesta frente de RG antigo."""
+    frente = ItemGabarito.model_validate(
+        {
+            "arquivo": "frente.png",
+            "sha256": "0" * 64,
+            "tipo_documento": "IDENTITY_DOCUMENT",
+            "subtipo": "RG_ANTIGO",
+            "uf": "SP",
+            "lado": "FRENTE",
+            "qualidade": "foto",
+            "campos": {
+                "orgao_emissor": {"valor": "SSP/SP", "caixa": [40, 160, 300, 20]},
+                "uf_emissao": {"valor": "SP", "caixa": [40, 130, 200, 24]},
+                "nome": {"status": "AUSENTE"},
+            },
+        }
+    )
+    assert campo_apagado.campos_apagaveis(frente) == []
+    config = _config(tmp_path, tmp_path, _openai())
+    assert estimativa._variantes(frente, config) == (0, 0)
+    verso = frente.model_copy(
+        update={
+            "campos": {
+                **frente.campos,
+                "nome": ValorGabarito(valor="LAMI TOVA", caixa=(1, 2, 3, 4)),
+            }
+        }
+    )
+    assert campo_apagado.campos_apagaveis(verso) == ["nome"]
+    assert estimativa._variantes(verso, config) == (2, 2)  # borrar e apagar
 
 
 def test_contagens_desenho_unico_batem_com_as_variantes_geradas(
