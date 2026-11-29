@@ -54,8 +54,9 @@ linhas; frente e verso na mesma imagem é uma linha com `lado = FRENTE_E_VERSO`)
 2. **Nunca corrija o documento.** Se o impresso tem um dígito verificador inválido, o
    gabarito registra o impresso. O gabarito é o que está na imagem, não o que deveria
    estar.
-3. **`AUSENTE`**: o campo não existe neste lado/modelo do documento (por exemplo, todos os
-   campos na frente do RG antigo, linha 1 do exemplo; `cpf` em RG antigo sem CPF).
+3. **`AUSENTE`**: o campo não existe neste lado/modelo do documento (por exemplo, tudo
+   menos órgão e UF na frente do RG antigo, linha 1 do exemplo; os críticos na página de
+   contrato da CTPS física, linha 13; `cpf` em RG antigo ou CTPS física sem CPF impresso).
 4. **`ILEGIVEL`**: o campo existe, mas nem uma pessoa consegue ler com certeza (borrão,
    reflexo, rasura, corte). Na dúvida entre um valor e `ILEGIVEL`, use `ILEGIVEL`: qualquer
    valor devolvido pelo sistema nesse campo conta como alucinação.
@@ -64,6 +65,12 @@ linhas; frente e verso na mesma imagem é uma linha com `lado = FRENTE_E_VERSO`)
    sempre valor, `AUSENTE` ou `ILEGIVEL`, principalmente nos **críticos**.
 6. **Dupla conferência**: cada linha preenchida por uma pessoa e conferida por outra. Valor
    copiado de saída de sistema (OCR, VLM, fornecedor) sem conferência não serve.
+7. **Órgão, UF e série sem campo próprio** (decisões 129 e 131): o órgão identificado no
+   documento entra como `SIGLA/UF`. `IIRGD.SSP.SP` na linha do delegado, ou "Secretaria da
+   Segurança Pública" sob "Estado de São Paulo" na frente, dão `orgao_emissor = SSP/SP` e
+   `uf_emissao = SP`. A UF de emissão vem do órgão ou do nome do estado, nunca da
+   naturalidade. Na CTPS física, o carimbo `2677-BA` dá `serie_ctps = 2677` (só os dígitos)
+   e `uf_ctps = BA`.
 
 ## Campos por subtipo
 
@@ -86,27 +93,33 @@ derivados do CPF pelo código e não entram no gabarito.
 
 | Linha | Subtipo · lado | O que mostra |
 |---|---|---|
-| 1 | RG antigo · frente | todos os campos `AUSENTE` (a frente não tem dados) |
-| 2 | RG antigo · verso | `cpf` `AUSENTE`, demais com valor; `caixa:nome` preenchida |
-| 3 | RG 2018–2022 · verso | campos extras (NIS, título, CNS…) com valor ou `AUSENTE` |
-| 4 | CIN · verso | validade, MRZ |
-| 5 | CNH · verso | categoria e datas da habilitação |
-| 6 | CPF cartão · verso | só três campos |
-| 7 | CTPS digital · página | contrato; `caixa:cpf` preenchida |
-
-Faltam no exemplo, porque o gerador sintético ainda não os produz: `CPF_COMPROVANTE`,
-`CPF_DIGITAL`, `CTPS_FISICA` e um caso `ILEGIVEL`. O formato é o mesmo.
+| 1 | RG antigo · frente | órgão e UF identificados no cabeçalho (`SSP/SP`, `SP`); o resto `AUSENTE` |
+| 2 | RG antigo · verso | órgão só na linha do delegado (`IIRGD.SSP.SP`), sem campo de UF; número com o dígito verificador de SP; naturalidade de outra UF; `caixa:cpf` e `caixa:nome` |
+| 3 | RG antigo · verso | `numero_rg` `ILEGIVEL` (borrado na imagem) |
+| 4 | RG 2018–2022 · verso | campos extras (NIS, título, CNS…) com valor ou `AUSENTE` |
+| 5 | CIN · verso | validade `INDETERMINADA`, MRZ, órgão sem UF (`SESP`) |
+| 6 | CNH · verso | documento cortado (o cartão sai pela borda, decisão 141): o gabarito é o de sempre |
+| 7 | CPF cartão · verso | só o CPF; nome e nascimento `AUSENTE` |
+| 8 | CPF comprovante · página | linhas "Nº do CPF:", "Nome:", "Data de Nascimento:" |
+| 9 | CPF digital · frente | o mesmo layout de linhas |
+| 10 | CTPS digital · página | contrato; número e série não entram (derivados do CPF) |
+| 11 | CTPS física · página | modelo novo: CPF impresso, número = 7 primeiros dígitos, série = 4 seguintes; série e UF do carimbo |
+| 12 | CTPS física · página | modelo antigo: `cpf` `AUSENTE` |
+| 13 | CTPS física · página | página de contrato (manuscrito): críticos `AUSENTE`; a esteira devolve 422 `LADO_SEM_DADOS` |
 
 ## Tamanho necessário
 
 A meta (erro escapado < 0,5%) só fica **demonstrada** com pelo menos **598 campos críticos
-aprovados sem erro no holdout** (decisão 119). No sintético, a esteira aprovou 2,2 campos
-críticos por documento (82 em 38). Com essa taxa:
+aprovados sem erro no holdout** (decisão 119). No sintético, a esteira aprovou 1,5 campo
+crítico por documento (58 em 38, na partição de ajuste do `make avaliar`). Com essa taxa:
 
-- holdout: cerca de 275 documentos;
-- gabarito total (holdout = 20%): cerca de **1.400 documentos**.
+- holdout: cerca de 390 documentos;
+- gabarito total (holdout = 20%): cerca de **2.000 documentos**.
 
-É uma estimativa a refazer com a taxa de aprovação do gabarito real. Com menos, o portão
+A taxa depende da composição do sintético: ela era 2,2 (82 em 38, cerca de 1.400
+documentos) antes de o gerador incluir frentes de RG antigo, páginas de contrato da CTPS,
+campos borrados e metade dos versos de RG fora de SP, casos que nunca são aprovados. É uma
+estimativa a refazer com a taxa de aprovação do gabarito real. Com menos, o portão
 sai "não demonstrada por amostra pequena", mesmo sem nenhum erro. A distribuição deve
 seguir a produção (subtipo × UF × qualidade); `uv run gabarito estratificar` aponta os
 estratos com poucos exemplos.
