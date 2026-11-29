@@ -760,3 +760,19 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      ordem dos testes). O ruído passa a vir de `numpy.random.default_rng((semente, índice))`; o
      teste do exemplo volta a comparar o sha256. A estimativa de custo e o campo apagado
      passam a usar a mesma função de campos apagáveis (sem os deduzidos, decisão 139).
+
+## 2026-11-29 · Lacuna L1 e estratificação
+
+146. **Lacuna L1 (rótulo de outro campo) fechável por configuração, ainda desligada.** A
+     ancoragem aceita o `rotulo_visto` do VLM (decisão 75); o VLM pode declarar o rótulo de um
+     campo vizinho ("FILIAÇÃO" no `nome`) e ancorar ali o valor errado, aprovando-o em campo
+     crítico sem regra. Nova configuração `ANCORAGEM_ROTULO_VISTO`: `aceitar` (padrão, o
+     comportamento atual), `sem_rotulo_alheio` (descarta o rótulo visto quando ele se parece
+     mais com o rótulo de outro campo do subtipo; mantém as variantes legítimas) e
+     `so_definicao` (só os rótulos da definição). Vale na ancoragem e na localização, e entra
+     em `versao_pipeline` (`ancoragem:<versão>/<modo>`). Os campos deduzidos (decisão 135) não
+     dependem de rótulo. Medido no sintético (partição de ajuste): os três modos dão o mesmo
+     resultado (20 aprovados, 0 erro escapado, ancoragem dos críticos 97,5%). O padrão só muda
+     com a decisão do responsável; recomendado `sem_rotulo_alheio`.
+147. **Estratificação conta a UF `NAO_IDENTIFICADO`** numa linha própria, nos subtipos em que ela
+     aparece (o normal no CPF, documento federal). Antes esses itens sumiam da contagem.

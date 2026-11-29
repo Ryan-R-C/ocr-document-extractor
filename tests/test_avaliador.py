@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from app.api.contrato import StatusLeitura, Subtipo
+from app.api.contrato import UF, StatusLeitura, Subtipo
 from app.config import Settings
 from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import CampoGravado, PalavraGravada
@@ -354,6 +354,12 @@ def test_relatorio_de_estratificacao(gabarito: Path) -> None:
     assert faltando == ["CTPS_FISICA"]
     texto = estratificacao.markdown(relatorio)
     assert "## CPF_CARTAO" in texto and "| TO |" in texto
+    # UF não identificada (documento federal) é contada numa linha própria, não some.
+    cpf = next(i for i in itens if i.subtipo is Subtipo.CPF_CARTAO)
+    sem_uf = [cpf.model_copy(update={"uf": UF.NAO_IDENTIFICADO}), *itens]
+    rel = estratificacao.gerar(sem_uf, minimo=5)
+    assert sum(c["total"] for c in rel["celulas"]) == len(sem_uf)
+    assert "| NAO_IDENTIFICADO |" in estratificacao.markdown(rel)
 
 
 def test_manifesto_rejeita_inconsistencias() -> None:
