@@ -9,6 +9,11 @@ leitura exata, campo crítico ilegível, caractere duvidoso, dígito trocado, al
 campo ausente, confusão do OCR (letra no lugar de dígito) e frente sem dados
 (LADO_SEM_DADOS). O OCR gravado tem rótulos e valores; nos casos de dígito trocado e de
 caractere duvidoso, a releitura gravada (modelo de escalada) traz o valor desenhado.
+
+Determinismo: a mesma semente gera os mesmos bytes, em qualquer ordem de execução. O ruído
+de foto e de xerox vem de um gerador do NumPy semeado por (semente, índice); o
+`Image.effect_noise` do Pillow usava o `rand()` da libc, estado global do processo que
+nenhuma semente do Python controla.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from app.api.contrato import UF, Lado, StatusLeitura, Subtipo, TipoDocumento
@@ -196,12 +202,21 @@ def _coerentes(rng: random.Random, subtipo: Subtipo, valores: dict[str, str]) ->
         valores["contrato_admissao"], valores["contrato_saida"] = _br(a), _br(b)
 
 
+def _ruido(tamanho: tuple[int, int], sigma: float, semente: tuple[int, int]) -> Image.Image:
+    """Ruído gaussiano em torno de 128 (como o `Image.effect_noise`), com gerador próprio."""
+    largura, altura = tamanho
+    gerador = np.random.default_rng(list(semente))
+    valores = gerador.normal(128.0, sigma, size=(altura, largura))
+    return Image.fromarray(np.clip(np.rint(valores), 0, 255).astype(np.uint8))
+
+
 def _desenhar(
     subtipo: Subtipo,
     valores: dict[str, str],
     definicoes: list[DefinicaoCampo],
     qualidade: str,
     amostra: int,
+    semente: tuple[int, int],
 ) -> _Desenho:
     fundo = (250, 248, 240)
     imagem = Image.new("RGB", (LARGURA, ALTURA), fundo)
@@ -275,11 +290,11 @@ def _desenhar(
 
     if qualidade == "foto":
         # Grão e leve desfoque de câmera, para não parecer um arquivo digital limpo.
-        ruido = Image.effect_noise(imagem.size, 18).convert("RGB")
+        ruido = _ruido(imagem.size, 18, semente).convert("RGB")
         imagem = Image.blend(imagem, ruido, 0.06).filter(ImageFilter.GaussianBlur(0.6))
     elif qualidade == "xerox":
         cinza = imagem.convert("L").filter(ImageFilter.GaussianBlur(0.8))
-        ruido = Image.effect_noise(cinza.size, 25)
+        ruido = _ruido(cinza.size, 25, semente)
         imagem = Image.blend(cinza, ruido, 0.12).convert("RGB")
     elif qualidade == "print":
         desenho = ImageDraw.Draw(imagem)
@@ -313,7 +328,9 @@ def _trocar_digito(valor: str) -> str:
 def gerar(
     saida: Path, quantidade: int = 48, semente: int = 7, fracao_holdout: float = 0.2
 ) -> list[ItemGabarito]:
-    """Gera `saida/imagens/*.png`, `saida/manifesto.jsonl` e `saida/gravacoes/*.json`."""
+    """Gera `saida/imagens/*.png`, `saida/manifesto.jsonl` e `saida/gravacoes/*.json`.
+
+    Determinístico: a mesma semente gera os mesmos bytes, em qualquer processo."""
     rng = random.Random(semente)  # noqa: S311 - dados sintéticos, não criptografia
     dir_imagens = saida / "imagens"
     dir_gravacoes = saida / "gravacoes"
@@ -340,7 +357,7 @@ def gerar(
                     valores[defn.nome] = _valor(rng, defn, uf)
             _coerentes(rng, subtipo, valores)
 
-        desenho = _desenhar(subtipo, valores, definicoes, qualidade, indice)
+        desenho = _desenhar(subtipo, valores, definicoes, qualidade, indice, (semente, indice))
         buffer = io.BytesIO()
         desenho.imagem.save(buffer, format="PNG")
         conteudo = buffer.getvalue()
