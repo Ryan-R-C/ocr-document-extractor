@@ -47,7 +47,8 @@ Campo que não aparece no manifesto não é avaliado.
 ## Comandos
 
 ```bash
-uv run gabarito importar-csv --csv gabarito.csv --imagens <dir> --saida <dir>/manifesto.jsonl
+uv run gabarito modelo       --saida docs/modelo-gabarito   # modelos em branco, um CSV por subtipo
+uv run gabarito importar-csv --csv <pasta ou CSV> [--csv …] --imagens <dir> --saida <dir>/manifesto.jsonl
 uv run gabarito particionar  --manifesto <dir>/manifesto.jsonl
 uv run gabarito validar      --manifesto <dir>/manifesto.jsonl
 uv run gabarito estratificar --manifesto <dir>/manifesto.jsonl --saida saidas/estratificacao
@@ -112,7 +113,9 @@ taxa_releitura = 0.6
 folga_tokens = 0.25
 ```
 
-Um exemplo completo, com dados fictícios, está em `docs/exemplos/exemplo-gabarito/` (CSV de
+Modelos em branco para preencher (um CSV por subtipo, `;` e UTF-8, abrem no Excel) e as
+instruções de preenchimento estão em `docs/modelo-gabarito/`; o `importar-csv` lê a pasta
+inteira. Um exemplo completo, com dados fictícios, está em `docs/exemplos/exemplo-gabarito/` (CSV de
 entrada, manifesto gerado e regras de preenchimento).
 
 O importador lê um CSV com as colunas `arquivo, tipo_documento, subtipo, uf, lado,
