@@ -740,3 +740,11 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      raciocínio da escalada não estão no plano. Conferido com uma chamada real num recorte
      sintético. Descartado: omitir o parâmetro na releitura (o padrão do modelo pode ser um
      esforço maior e mais caro, sem controle).
+143. **O avaliador explica por que cada documento não foi aprovado** (`avaliacao/nao_aprovados.py`),
+     sem novas chamadas: por documento não aprovado, os campos críticos que bloquearam, com
+     leitura, ancoragem (status e detalhe), validação (motivos e regras) e releitura
+     (`EXECUTADA`, `NAO_EXECUTADA` com o motivo, ou `NAO_DISPARADA`); agregados de motivos por
+     campo e de detalhe da ancoragem dos críticos. Só ids, códigos e nomes de campo. O
+     registro é separado de `metricas.registrar` para o recálculo das opções (decisão 122) não
+     herdar os bloqueios da rodada. Motivo: na primeira rodada real foi preciso rodar a esteira
+     à parte, com custo de API, para saber por que os RGs foram para revisão.
