@@ -22,7 +22,7 @@ from app.montagem import criar_esteira
 from app.preprocess.decodificacao import ArquivoRecebido, detectar_formato
 from app.providers.fabrica import ProviderNaoImplementado, criar_dependencias_batch
 from app.providers.interfaces import ModoChamada
-from avaliacao import campo_apagado, estimativa, metricas, redecisao, relatorio
+from avaliacao import campo_apagado, estimativa, metricas, nao_aprovados, redecisao, relatorio
 from avaliacao.campo_apagado import METODOS, LocalizadorValorPorOCR, Metodo
 from avaliacao.estimativa import ConfigEstimativa, GuardaOrcamento, OrcamentoInsuficiente
 from avaliacao.gabarito import ItemGabarito, Particao, ler_manifesto, sha256_arquivo
@@ -193,6 +193,7 @@ async def avaliar(
             processados += 1
             item, resultado = par
             metricas.registrar(registros, item, resultado)
+            nao_aprovados.registrar(registros, item, resultado)
             redecisao.registrar(registros, item, resultado, settings)
 
     resultado_final = {
