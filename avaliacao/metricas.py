@@ -19,6 +19,9 @@ Fase 2 (segundo leitor):
 | Taxa de releitura  | campos críticos relidos ÷ campos críticos lidos; documentos com releitura |
 | Custo da escalada  | custo das chamadas de releitura, por documento e fração do total          |
 | Modo segundo leitor| erro escapado aprovando todo crítico LEGIVEL e ancorado (sem as regras)   |
+
+Por que não aprovou (avaliacao/nao_aprovados.py): os bloqueios de cada documento que não
+saiu APROVADO, a contagem dos motivos por campo crítico e o `detalhe` da ancoragem.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from avaliacao import confianca, diagnostico
 from avaliacao.gabarito import ItemGabarito
 
 if TYPE_CHECKING:
+    from avaliacao.nao_aprovados import DocumentoNaoAprovado
     from avaliacao.redecisao import Recalculo
 
 META_ERRO_ESCAPADO = 0.005
@@ -120,6 +124,7 @@ class RegistroCampo:
     # Segundo leitor: ancoragem antes da releitura, ancoragem efetiva e a releitura.
     ancoragem: str | None = None
     ancoragem_efetiva: str | None = None
+    ancoragem_detalhe: str | None = None  # `detalhe` da ancoragem antes da releitura
     releitura: str | None = None  # None | EXECUTADA | NAO_EXECUTADA
     concordancia: str | None = None
     # Diagnóstico (avaliacao/diagnostico.py): só booleanos, status e ids, nunca valores.
@@ -187,6 +192,8 @@ class Registros:
     campos: list[RegistroCampo] = field(default_factory=list)
     # Recálculo da decisão nas opções em aberto (avaliacao/redecisao.py).
     opcoes_decisao: Recalculo | None = None
+    # Bloqueios dos documentos não aprovados da rodada (avaliacao/nao_aprovados.py).
+    nao_aprovados: list[DocumentoNaoAprovado] = field(default_factory=list)
 
 
 def _desfecho(resultado: ResultadoPipeline) -> tuple[str, tuple[str, ...]]:
@@ -294,6 +301,7 @@ def registrar(registros: Registros, item: ItemGabarito, resultado: ResultadoPipe
                 manuscrito=defn.escrita is Escrita.MANUSCRITO,
                 ancoragem=anc.status.value if anc else None,
                 ancoragem_efetiva=efetiva,
+                ancoragem_detalhe=(anc.detalhe or None) if anc else None,
                 releitura=None
                 if rel is None
                 else ("EXECUTADA" if rel.executada else "NAO_EXECUTADA"),
@@ -661,6 +669,7 @@ def calcular(
         "confianca": confianca.calcular(registros, META_ERRO_ESCAPADO),
         "comparacao_medicao": confianca.comparacao_medicao(registros, META_ERRO_ESCAPADO),
         "opcoes_decisao": _opcoes_decisao(registros),
+        **_nao_aprovados(registros, campos),
     }
 
 
@@ -672,3 +681,9 @@ def _opcoes_decisao(registros: Registros) -> dict[str, Any] | None:
     from avaliacao import redecisao  # importa este módulo: evita o ciclo na carga
 
     return redecisao.calcular(registros.opcoes_decisao)
+
+
+def _nao_aprovados(registros: Registros, campos: Sequence[RegistroCampo]) -> dict[str, Any]:
+    from avaliacao import nao_aprovados  # importa este módulo: evita o ciclo na carga
+
+    return nao_aprovados.calcular(registros.nao_aprovados, campos)

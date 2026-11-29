@@ -25,6 +25,7 @@ SECOES = (
     "## Revisão, 422, ancoragem e releitura",
     "## Custo e latência",
     "## Erros escapados e alucinações: casos",
+    "## Por que não aprovou",
     "## Efeito das opções em aberto: NAO_VERIFICAVEL e campo AUSENTE",
     "## Análise",
     "## Próximos passos",
@@ -171,6 +172,8 @@ def test_json_antigo_omite_secoes_e_avisa(rodadas: dict[str, dict[str, Any]]) ->
         r = copy.deepcopy(rodadas[nome])
         for chave in ("confianca", "comparacao_medicao", "diagnostico", "opcoes_decisao"):
             del r["metricas"][chave]
+        for chave in ("nao_aprovados", "motivos_bloqueio", "ancoragem_detalhe"):
+            del r["metricas"][chave]
         del r["metricas"]["geral"]["segundo_leitor"]
         antigos.append(r)
 
@@ -178,10 +181,12 @@ def test_json_antigo_omite_secoes_e_avisa(rodadas: dict[str, dict[str, Any]]) ->
 
     for chave in ("confianca", "comparacao_medicao", "diagnostico", "opcoes_decisao"):
         assert any(f"metricas.{chave}" in a for a in avisos), chave
+    assert sum("metricas.nao_aprovados" in a for a in avisos) == 2  # ajuste e holdout
     assert any("segundo_leitor" in a for a in avisos)
     assert texto.count("> **Aviso:**") == len(avisos)
     assert "Veredito do portão" not in texto and "Veredito provisório" not in texto
     assert "| Opção |" not in texto and "Taxa de ancoragem efetiva" not in texto
+    assert "Documentos não aprovados" not in texto
     # O resto continua: lado a lado, taxas e custo vêm de chaves antigas.
     for secao in SECOES:
         assert secao in texto
