@@ -22,7 +22,7 @@ não; a frente e o RG 2018–2022 caem em SP metade das vezes.
 
 No gabarito, órgão e UF identificados valem "SSP/<UF>" e "<UF>" (decisão 129), e a série da
 CTPS física só os dígitos (decisão 131). Na leitura gravada, o VLM transcreve o que está
-impresso ("IIRGD.SSP.SP", "00359-SP", "ESTADO DE SÃO PAULO"), com `rotulo_visto` vazio nos
+impresso ("IIRGD.SSP.SP", "04217-SP", "ESTADO DE SÃO PAULO"), com `rotulo_visto` vazio nos
 campos deduzidos (decisão 140); o código normaliza e a ancoragem confirma pelo texto de
 origem (decisão 135).
 

@@ -627,7 +627,7 @@ def test_ctps_fisica_confere_numero_e_serie_com_o_cpf() -> None:
     r = rodar(outro_n, s)
     assert r.por_campo["numero_ctps"] is S
     # Nenhum confere: modelo antigo, número próprio; a regra não se aplica.
-    r = rodar("91032", "00359")
+    r = rodar("58316", "04217")
     assert r.por_campo["numero_ctps"] is V and r.por_campo["serie_ctps"] is V
     # CPF com dígito inválido ou ausente não serve de referência.
     r = rodar(n, outra_s, cpf_impresso=troca_ultimo(c))

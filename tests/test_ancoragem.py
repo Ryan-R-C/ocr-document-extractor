@@ -408,11 +408,11 @@ def test_uf_da_naturalidade_nao_confirma_a_uf_de_emissao() -> None:
 
 
 def test_serie_e_uf_da_ctps_confirmadas_pelo_carimbo() -> None:
-    pagina = ocr(("Serie", 580, 400, 70, 20), ("00359-SP", 680, 330, 280, 60))
-    for defn, valor in ((D_SERIE, "00359"), (D_UF_CTPS, "SP")):
+    pagina = ocr(("Serie", 580, 400, 70, 20), ("04217-SP", 680, 330, 280, 60))
+    for defn, valor in ((D_SERIE, "04217"), (D_UF_CTPS, "SP")):
         r = ancorar(defn, lido(valor, rotulo=""), pagina)
         assert (r.status, r.detalhe) == (StatusAncoragem.ANCORADO, "deduzido:carimbo"), defn.nome
-    assert ancorar(D_SERIE, lido("00358", rotulo=""), pagina).status is not StatusAncoragem.ANCORADO
+    assert ancorar(D_SERIE, lido("04216", rotulo=""), pagina).status is not StatusAncoragem.ANCORADO
     assert ancorar(D_UF_CTPS, lido("RJ", rotulo=""), pagina).status is not StatusAncoragem.ANCORADO
 
 
@@ -427,10 +427,10 @@ def test_rotulo_em_duas_linhas() -> None:
 
 
 def test_valor_acima_da_linha_do_rotulo_so_onde_configurado() -> None:
-    leitura = ocr(("Numero", 30, 400, 120, 24), ("-91032", 180, 330, 340, 64))
+    leitura = ocr(("Numero", 30, 400, 120, 24), ("-58316", 180, 330, 340, 64))
     ctps = ParametrosAncoragem.de(Settings(_env_file=None), "CTPS_FISICA")
-    r = anc.ancorar_campo(D_NUMERO_CTPS, lido("91032", rotulo="Número"), leitura, ctps)
+    r = anc.ancorar_campo(D_NUMERO_CTPS, lido("58316", rotulo="Número"), leitura, ctps)
     assert (r.status, r.detalhe) == (StatusAncoragem.ANCORADO, "exato")
     # Na região padrão (sem "acima"), o mesmo valor fica fora da região.
-    r = anc.ancorar_campo(D_NUMERO_CTPS, lido("91032", rotulo="Número"), leitura, PARAM)
+    r = anc.ancorar_campo(D_NUMERO_CTPS, lido("58316", rotulo="Número"), leitura, PARAM)
     assert r.status is StatusAncoragem.PARCIAL

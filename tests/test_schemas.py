@@ -107,7 +107,7 @@ def test_prompts_sem_dados_realistas() -> None:
         (TipoValor.DIGITOS, "12 34", "1234"),
         (TipoValor.TEXTO, "MAR?A", None),
         (TipoValor.TEXTO, "   ", None),
-        (TipoValor.TEXTO, "FLS°251/N°21405", "FLSº251/Nº21405"),  # grau × ordinal
+        (TipoValor.TEXTO, "FLS°118/N°30762", "FLSº118/Nº30762"),  # grau × ordinal
         (TipoValor.UF, "Estado de São Paulo", "SP"),
         (TipoValor.UF, "rio grande do sul", "RS"),
         (TipoValor.ORGAO_EMISSOR, "SSP/SP", "SSP/SP"),
@@ -120,9 +120,9 @@ def test_prompts_sem_dados_realistas() -> None:
         (TipoValor.ORGAO_EMISSOR, "Secretaria da Segurança Pública", "SSP"),
         (TipoValor.ORGAO_EMISSOR, "SESP", "SESP"),  # termina em "SP", mas não é SSP + UF
         (TipoValor.ORGAO_EMISSOR, "DETRAN", "DETRAN"),
-        (TipoValor.SERIE_CTPS, "00359", "00359"),
-        (TipoValor.SERIE_CTPS, "00359-SP", "00359"),  # o sufixo do carimbo é a UF
-        (TipoValor.SERIE_CTPS, "00359-XX", None),
+        (TipoValor.SERIE_CTPS, "04217", "04217"),
+        (TipoValor.SERIE_CTPS, "04217-SP", "04217"),  # o sufixo do carimbo é a UF
+        (TipoValor.SERIE_CTPS, "04217-XX", None),
         (TipoValor.SERIE_CTPS, "0035A", None),
     ],
 )

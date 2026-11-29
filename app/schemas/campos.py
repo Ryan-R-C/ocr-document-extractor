@@ -50,8 +50,8 @@ class Deducao(StrEnum):
 
     ORGAO = "ORGAO"  # "IIRGD.SSP.SP", "SSP/SP", "Secretaria da Segurança Pública"
     UF_DO_ORGAO_OU_ESTADO = "UF_DO_ORGAO_OU_ESTADO"  # "IIRGD.SSP.SP", "Estado de São Paulo"
-    SERIE_DO_CARIMBO = "SERIE_DO_CARIMBO"  # série da CTPS no carimbo "00359-SP"
-    UF_DO_CARIMBO = "UF_DO_CARIMBO"  # UF da CTPS no carimbo "00359-SP"
+    SERIE_DO_CARIMBO = "SERIE_DO_CARIMBO"  # série da CTPS no carimbo "04217-SP"
+    UF_DO_CARIMBO = "UF_DO_CARIMBO"  # UF da CTPS no carimbo "04217-SP"
 
 
 @dataclass(frozen=True)

@@ -655,7 +655,7 @@ em `gabarito/gabarito-ocr-v2/`).
      `SSP/SP` como erro).
 130. **UF a partir do nome do estado:** o normalizador de UF aceita "ESTADO DE SÃO PAULO",
      "São Paulo" etc. (a frente do RG antigo só traz o nome do estado).
-131. **Série da CTPS física é só número.** O sufixo "-UF" do carimbo ("00359-SP") é a UF, não a
+131. **Série da CTPS física é só número.** O sufixo "-UF" do carimbo ("04217-SP") é a UF, não a
      série. Novo tipo `SERIE_CTPS`: dígitos, com o sufixo de UF descartado; sufixo que não é
      UF, ou letra no meio, não normaliza. Descartado: série alfanumérica (contava a leitura
      literal do carimbo como erro). Pendente: a série também pode ser identificada pelo CPF
