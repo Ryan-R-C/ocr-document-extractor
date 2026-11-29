@@ -104,6 +104,17 @@ def _deduzido(subtipo: Subtipo, nome: str) -> bool:
     return defn is not None and defn.deducao is not None
 
 
+def campos_apagaveis(item: ItemGabarito) -> list[str]:
+    """Campos críticos com valor conferido que o teste pode apagar. Os deduzidos de outro
+    texto (decisão 135) ficam de fora: apagar um ponto da imagem não apaga a informação, e
+    devolver o valor deduzido não é alucinação (decisão 139)."""
+    return [
+        n
+        for n in item.campos_criticos()
+        if n in item.campos and item.campos[n].tem_valor and not _deduzido(item.subtipo, n)
+    ]
+
+
 async def gerar_variantes(
     itens: Sequence[ItemGabarito],
     dir_gabarito: Path,
@@ -125,14 +136,8 @@ async def gerar_variantes(
             resultado.pulados_formato += 1
             continue
         original = await asyncio.to_thread(_abrir, caminho)
-        # Campos deduzidos de outro texto (decisão 135) ficam de fora: apagar um ponto da
-        # imagem não apaga a informação, e devolver o valor deduzido não é alucinação.
         candidatos = sorted(
-            (
-                n
-                for n in item.campos_criticos()
-                if n in item.campos and item.campos[n].tem_valor and not _deduzido(item.subtipo, n)
-            ),
+            campos_apagaveis(item),
             key=lambda n: hashlib.sha256(f"{item.sha256}|{n}".encode()).hexdigest(),
         )
         gerados = 0

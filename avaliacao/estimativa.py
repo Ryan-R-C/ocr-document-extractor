@@ -51,6 +51,7 @@ from app.schemas.campos import (
     schema_leitura,
     schema_releitura,
 )
+from avaliacao import campo_apagado
 from avaliacao.gabarito import ItemGabarito, Particao, ler_manifesto
 from avaliacao.metricas import PLANO_TOKENS_ENTRADA, PLANO_TOKENS_IMAGEM, PLANO_TOKENS_SAIDA
 
@@ -223,9 +224,7 @@ def _variantes(item: ItemGabarito, config: ConfigAvaliacao) -> tuple[int, int]:
     ca = config.campo_apagado
     if not ca.ativo or item.arquivo.lower().endswith(".pdf"):
         return 0, 0
-    candidatos = [
-        n for n in item.campos_criticos() if n in item.campos and item.campos[n].tem_valor
-    ]
+    candidatos = campo_apagado.campos_apagaveis(item)
     com_caixa = [n for n in candidatos if item.campos[n].caixa]
     localizaveis = candidatos if ca.usar_ocr_sem_caixa else com_caixa
     limite = ca.campos_por_item or None

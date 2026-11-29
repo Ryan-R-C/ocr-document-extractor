@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from app.api.contrato import MotivoErro, StatusDocumento, StatusLeitura, TipoDocumento
+from app.api.contrato import MotivoErro, StatusDocumento, StatusLeitura, Subtipo, TipoDocumento
 from app.config import Settings
 from app.core.erros import FalhaExtracao
 from app.core.pipeline import ResultadoPipeline
@@ -46,19 +46,42 @@ def _config(gabarito: Path, saida: Path, **settings: Any) -> ConfigAvaliacao:
     )
 
 
+def _criticos_lidos(gabarito: Path, item: ItemGabarito) -> list[StatusLeitura]:
+    gravacao = gravacoes.carregar(gabarito / "gravacoes", item.sha256)
+    assert gravacao is not None and gravacao.leitura_visual is not None
+    campos = gravacao.leitura_visual.campos
+    return [campos[n].status for n in nomes_criticos(item.subtipo) if n in campos]
+
+
+def _com_algum_critico_ausente(gabarito: Path) -> int:
+    """Documentos do ajuste em que o fake lê algum crítico (não todos) como AUSENTE: os que
+    recebem CAMPO_CRITICO_AUSENTE com `CRITICO_AUSENTE=422`."""
+    total = 0
+    for item in ler_manifesto(gabarito / "manifesto.jsonl"):
+        if item.particao != "ajuste" or item.variante_de is not None:
+            continue
+        lidos = _criticos_lidos(gabarito, item)
+        ausentes = lidos.count(StatusLeitura.AUSENTE)
+        total += 0 < ausentes < len(lidos)
+    return total
+
+
 def _com_critico_ausente(gabarito: Path) -> list[ItemGabarito]:
-    """Em dois itens com mais de um crítico, o fake passa a ler um crítico como AUSENTE: é
-    o caso em que `CRITICO_AUSENTE` muda o desfecho (o gabarito sintético não tem)."""
+    """Em dois itens com todos os críticos lidos, o fake passa a ler um crítico como
+    AUSENTE: é o caso em que `CRITICO_AUSENTE` muda o desfecho. No sintético, só a frente do
+    RG antigo (órgão e UF no cabeçalho, o resto AUSENTE) já tem crítico AUSENTE. Os RG ficam
+    de fora: são o caso em que NAO_VERIFICAVEL muda o desfecho (número fora de SP)."""
     alterados = []
     for item in ler_manifesto(gabarito / "manifesto.jsonl"):
         if item.particao != "ajuste" or item.variante_de is not None:
             continue
+        if item.subtipo in (Subtipo.RG_ANTIGO, Subtipo.RG_2018_2022):
+            continue
         criticos = [n for n in nomes_criticos(item.subtipo) if n in item.campos]
-        if len(criticos) < 2:
+        if len(criticos) < 2 or StatusLeitura.AUSENTE in _criticos_lidos(gabarito, item):
             continue
         gravacao = gravacoes.carregar(gabarito / "gravacoes", item.sha256)
-        if gravacao is None or gravacao.leitura_visual is None:
-            continue
+        assert gravacao is not None and gravacao.leitura_visual is not None
         campos = dict(gravacao.leitura_visual.campos)
         campos[criticos[0]] = CampoGravado(status=StatusLeitura.AUSENTE)
         lv = gravacao.leitura_visual.model_copy(update={"campos": campos})
@@ -146,14 +169,21 @@ def test_recalculo_reproduz_as_quatro_rodadas_reais(rodadas: dict[str, dict[str,
             assert _sem_rodada(recalculado) == _sem_rodada(proprio), (chave_outra, chave_real)
 
 
-def test_as_opcoes_mudam_o_desfecho(rodadas: dict[str, dict[str, Any]]) -> None:
+def test_as_opcoes_mudam_o_desfecho(rodadas: dict[str, dict[str, Any]], gabarito: Path) -> None:
     opcoes = rodadas[CHAVES[0]]["metricas"]["opcoes_decisao"]["opcoes"]
     revisao = opcoes["aprovar_nao_verificavel=false;critico_ausente=REVISAO"]
     recusa = opcoes["aprovar_nao_verificavel=false;critico_ausente=422"]
     libera = opcoes["aprovar_nao_verificavel=true;critico_ausente=REVISAO"]
-    # Os dois críticos AUSENTE ganham o motivo próprio; o que estava em revisão vira 422
-    # (um deles já era 422 por outro crítico ilegível).
-    assert recusa["422_por_motivo"].get(MotivoErro.CAMPO_CRITICO_AUSENTE.value) == 2
+    # Todo documento com crítico AUSENTE ganha o motivo próprio (os dois alterados e as
+    # frentes do RG antigo do ajuste); o que estava em revisão vira 422.
+    com_ausente = _com_algum_critico_ausente(gabarito)
+    frentes = sum(
+        1
+        for i in ler_manifesto(gabarito / "manifesto.jsonl")
+        if i.particao == "ajuste" and i.origem == "sintetico:frente"
+    )
+    assert com_ausente == 2 + frentes
+    assert recusa["422_por_motivo"].get(MotivoErro.CAMPO_CRITICO_AUSENTE.value) == com_ausente
     assert MotivoErro.CAMPO_CRITICO_AUSENTE.value not in revisao["422_por_motivo"]
     saiu_da_revisao = revisao["desfechos"]["REVISAO"] - recusa["desfechos"].get("REVISAO", 0)
     assert saiu_da_revisao >= 1
@@ -166,12 +196,14 @@ def test_as_opcoes_mudam_o_desfecho(rodadas: dict[str, dict[str, Any]]) -> None:
         assert o["documentos"] == revisao["documentos"]
 
 
-def test_relatorio_tem_a_secao_das_opcoes(rodadas: dict[str, dict[str, Any]]) -> None:
+def test_relatorio_tem_a_secao_das_opcoes(
+    rodadas: dict[str, dict[str, Any]], gabarito: Path
+) -> None:
     texto = relatorio.markdown(rodadas[CHAVES[0]])
     secao = texto.split("## Efeito das opções de decisão", 1)[1]
     assert secao.count("(rodada)") >= 1
     assert "NAO_VERIFICAVEL aprova · AUSENTE 422" in secao
-    assert "CAMPO_CRITICO_AUSENTE: 2" in secao
+    assert f"CAMPO_CRITICO_AUSENTE: {_com_algum_critico_ausente(gabarito)}" in secao
     assert "Atenção" not in secao
 
 
