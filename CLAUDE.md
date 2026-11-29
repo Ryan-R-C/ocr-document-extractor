@@ -108,7 +108,7 @@ Atualize esta seção à medida que os comandos existirem.
 - `make avaliar CONFIG=<arquivo> PARTICAO=ajuste MODO=padrao|flex|batch`: o padrão roda o gabarito sintético com os fakes; rodadas OpenAI em `avaliacao/configs/openai-*.toml`
 - `make comparar RELATORIOS="<a>/relatorio.json <b>/relatorio.json"`: rodadas lado a lado (desenho, modelo, esforço)
 - `uv run portao --ajuste <relatorio.json> [--holdout <relatorio.json>] [--baseline <relatorio.json> ...] --saida <arquivo.md>`: rascunho do relatório do Portão 2+3 a partir das rodadas (só lê os JSON)
-- `uv run gabarito {sintetico,importar-csv,particionar,validar,estratificar,apagar-campos}`: ver `docs/gabarito.md`
+- `uv run gabarito {sintetico,modelo,importar-csv,particionar,validar,estratificar,apagar-campos}`: ver `docs/gabarito.md`; modelos para preencher e instruções em `docs/modelo-gabarito/`
 - `uv run limpeza [--loop]`: job de limpeza do TTL
 - `uv run medir-ocr --imagens <dir> [--limite N]`: tempo e memória do PaddleOCR por imagem (rodar no container)
 - `uv run revisao exportar|importar`: casos em revisão para conferência humana e de volta ao gabarito (ver `docs/gabarito.md`)

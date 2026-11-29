@@ -783,3 +783,14 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      real (1 de 1, R$ 0,0008 por documento). O caso que ela não resolveu (data com o rótulo
      apagado, VLM e escalada concordando, OCR com o mesmo valor fora da região) está no
      relatório preliminar e cai na decisão em aberto "duas de três sem o OCR".
+
+## 2026-11-29 · Modelo do gabarito para preencher
+
+149. **Um CSV em branco por subtipo, gerado da definição dos campos** (`uv run gabarito modelo`,
+     versionado em `docs/modelo-gabarito/`, com as instruções de preenchimento e `campos.md`).
+     Cada modelo tem só as colunas do subtipo, separador `;` e UTF-8 com BOM, para abrir direto
+     no Excel em português; um teste falha se os modelos versionados divergirem da definição.
+     O `importar-csv` aceita vários CSVs ou uma pasta, aponta a mesma imagem em dois CSVs e
+     ignora linhas em branco. Descartados: um CSV único com as 40 colunas de todos os
+     subtipos (fácil errar a coluna) e planilha .xlsx (dependência nova e conversão para o
+     importador).
