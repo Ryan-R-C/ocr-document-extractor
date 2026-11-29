@@ -66,6 +66,8 @@ class RegiaoAncoragem(BaseModel):
     abaixo_max_alturas: NonNegativeFloat = 3.0
     # Abaixo: quanto o valor pode começar antes do rótulo ou terminar depois dele.
     abaixo_folga_alturas: NonNegativeFloat = 8.0
+    # Linhas logo acima (formulário com linha pontilhada, como a CTPS física); 0 desliga.
+    acima_max_alturas: NonNegativeFloat = 0.0
 
 
 class LimiteProvider(BaseModel):
@@ -105,6 +107,11 @@ class Settings(BaseSettings):
     leitor_visual_esforco_raciocinio: (
         Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None
     ) = "none"
+    # Releitura (modelo de escalada): esforço próprio, porque o modelo maior pode não aceitar
+    # "none" (o gpt-6.1-sol só aceita low a max; decisão 142).
+    leitor_visual_esforco_raciocinio_escalada: (
+        Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None
+    ) = "low"
     leitor_visual_max_tokens_saida: PositiveInt = 4_000
     modelos_imagem: dict[str, RegraImagemModelo] = Field(default_factory=dict)
     leitor_texto_provider: str = "paddleocr"
@@ -128,7 +135,9 @@ class Settings(BaseSettings):
     # --- Ancoragem e releitura -------------------------------------------------------------
     # Região padrão e ajustes por subtipo (chave: valor do enum Subtipo).
     ancoragem_regiao_padrao: RegiaoAncoragem = Field(default_factory=RegiaoAncoragem)
-    ancoragem_regioes: dict[str, RegiaoAncoragem] = Field(default_factory=dict)
+    ancoragem_regioes: dict[str, RegiaoAncoragem] = Field(
+        default_factory=lambda: {"CTPS_FISICA": RegiaoAncoragem(acima_max_alturas=3.0)}
+    )
     # Confusões do OCR, como pares letra-dígito. Só se aplicam ao texto do OCR e conforme o
     # tipo do campo: em campo numérico a letra do OCR conta como o dígito; em campo de texto,
     # o dígito do OCR conta como a letra; em alfanumérico, os dois sentidos.
@@ -197,6 +206,10 @@ class Settings(BaseSettings):
     qualidade_nitidez_min: Annotated[float, Field(ge=0)] = 15.0
     qualidade_reflexo_max: Annotated[float, Field(ge=0, le=1)] = 0.08
     qualidade_corte_max: Annotated[float, Field(ge=0, le=1)] = 0.2
+    # Documento cortado segue pela esteira (decisão 141): se o corte esconder um campo
+    # crítico, a decisão já manda para revisão (AUSENTE) ou 422 (ILEGIVEL). Com true, volta a
+    # ser 422 DOCUMENTO_CORTADO já no pré-processamento.
+    qualidade_corte_reprova: bool = False
     # Heurísticas de captura (só sinalizam) e como combiná-las com a classificação do VLM.
     captura_copia_saturacao_max: Annotated[float, Field(ge=0)] = 10.0
     captura_print_repetidos_min: Annotated[float, Field(ge=0, le=1)] = 0.6
@@ -270,6 +283,7 @@ class Settings(BaseSettings):
     @field_validator(
         "provider_fallback",
         "leitor_visual_esforco_raciocinio",
+        "leitor_visual_esforco_raciocinio_escalada",
         "openai_api_key",
         "openai_base_url",
         "paddleocr_modelo_deteccao",

@@ -361,3 +361,76 @@ def test_executar_sem_caixa_e_com_erro_do_provider() -> None:
 @pytest.mark.parametrize("texto", ["111.444.777-35", "111 444 777 35"])
 def test_chave_ignora_espaco_e_pontuacao(texto: str) -> None:
     assert anc.chave(texto) == "11144477735"
+
+
+# --- Campos deduzidos, rótulo em duas linhas e valor acima da linha (decisão 135) ----------------
+
+D_ORGAO_RG = _defn(Subtipo.RG_ANTIGO, "orgao_emissor")
+D_UF_RG = _defn(Subtipo.RG_ANTIGO, "uf_emissao")
+D_NUMERO_RG = _defn(Subtipo.RG_ANTIGO, "numero_rg")
+D_SERIE = _defn(Subtipo.CTPS_FISICA, "serie_ctps")
+D_UF_CTPS = _defn(Subtipo.CTPS_FISICA, "uf_ctps")
+D_NUMERO_CTPS = _defn(Subtipo.CTPS_FISICA, "numero_ctps")
+
+# Verso sintético de RG antigo: órgão só na linha da assinatura; UF da naturalidade à parte.
+VERSO_RG = ocr(
+    ("NATURALIDADE", 40, 300, 120, 14),
+    ("LOREM - SP", 40, 320, 110, 18),
+    ("Delegado de Policia Divisionario IIRGD.SSP.SP", 300, 500, 330, 14),
+)
+
+
+@pytest.mark.parametrize("valor", ["SSP/SP", "IIRGD.SSP.SP", "SSP-SP", "SSP"])
+def test_orgao_deduzido_da_linha_da_assinatura(valor: str) -> None:
+    r = ancorar(D_ORGAO_RG, lido(valor, rotulo=""), VERSO_RG)
+    assert r.status is StatusAncoragem.ANCORADO
+    assert r.detalhe == "deduzido:orgao"
+
+
+def test_orgao_de_outra_uf_nao_e_confirmado_pela_deducao() -> None:
+    r = ancorar(D_ORGAO_RG, lido("SSP/RJ", rotulo=""), VERSO_RG)
+    assert r.status is not StatusAncoragem.ANCORADO
+
+
+def test_uf_deduzida_do_orgao_ou_do_nome_do_estado() -> None:
+    assert ancorar(D_UF_RG, lido("SP", rotulo=""), VERSO_RG).detalhe == "deduzido:orgao"
+    frente = ocr(("ESTADO DE SAO PAULO", 100, 40, 260, 20), ("SECRETARIA", 100, 70, 120, 14))
+    r = ancorar(D_UF_RG, lido("SP", rotulo=""), frente)
+    assert (r.status, r.detalhe) == (StatusAncoragem.ANCORADO, "deduzido:estado")
+    assert ancorar(D_UF_RG, lido("RJ", rotulo=""), frente).status is not StatusAncoragem.ANCORADO
+
+
+def test_uf_da_naturalidade_nao_confirma_a_uf_de_emissao() -> None:
+    # "LOREM - SP" é a UF de nascimento: não é órgão conhecido nem "ESTADO DE …".
+    so_naturalidade = ocr(("NATURALIDADE", 40, 300, 120, 14), ("LOREM - SP", 40, 320, 110, 18))
+    r = ancorar(D_UF_RG, lido("SP", rotulo=""), so_naturalidade)
+    assert r.status is not StatusAncoragem.ANCORADO
+
+
+def test_serie_e_uf_da_ctps_confirmadas_pelo_carimbo() -> None:
+    pagina = ocr(("Serie", 580, 400, 70, 20), ("04217-SP", 680, 330, 280, 60))
+    for defn, valor in ((D_SERIE, "04217"), (D_UF_CTPS, "SP")):
+        r = ancorar(defn, lido(valor, rotulo=""), pagina)
+        assert (r.status, r.detalhe) == (StatusAncoragem.ANCORADO, "deduzido:carimbo"), defn.nome
+    assert ancorar(D_SERIE, lido("04216", rotulo=""), pagina).status is not StatusAncoragem.ANCORADO
+    assert ancorar(D_UF_CTPS, lido("RJ", rotulo=""), pagina).status is not StatusAncoragem.ANCORADO
+
+
+def test_rotulo_em_duas_linhas() -> None:
+    leitura = ocr(
+        ("REGISTRO", 100, 40, 80, 14),
+        ("GERAL", 100, 56, 50, 14),
+        ("12.345.678-9", 200, 44, 160, 24),
+    )
+    r = ancorar(D_NUMERO_RG, lido("12.345.678-9", rotulo=""), leitura)
+    assert (r.status, r.detalhe) == (StatusAncoragem.ANCORADO, "exato")
+
+
+def test_valor_acima_da_linha_do_rotulo_so_onde_configurado() -> None:
+    leitura = ocr(("Numero", 30, 400, 120, 24), ("-58316", 180, 330, 340, 64))
+    ctps = ParametrosAncoragem.de(Settings(_env_file=None), "CTPS_FISICA")
+    r = anc.ancorar_campo(D_NUMERO_CTPS, lido("58316", rotulo="Número"), leitura, ctps)
+    assert (r.status, r.detalhe) == (StatusAncoragem.ANCORADO, "exato")
+    # Na região padrão (sem "acima"), o mesmo valor fica fora da região.
+    r = anc.ancorar_campo(D_NUMERO_CTPS, lido("58316", rotulo="Número"), leitura, PARAM)
+    assert r.status is StatusAncoragem.PARCIAL

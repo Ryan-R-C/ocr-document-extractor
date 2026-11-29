@@ -46,7 +46,8 @@ def versao_pipeline(
             if settings.leitor_visual_desenho == "duas_etapas"
             else ""
         ),
-        f"raciocinio:{settings.leitor_visual_esforco_raciocinio or 'padrao'}",
+        f"raciocinio:{settings.leitor_visual_esforco_raciocinio or 'padrao'}"
+        f"/{settings.leitor_visual_esforco_raciocinio_escalada or 'padrao'}",
         f"ocr:{provider_texto or settings.leitor_texto_provider}",
         f"prompt:{hash_prompts()}",
         f"schemas:{VERSAO_SCHEMAS}",
