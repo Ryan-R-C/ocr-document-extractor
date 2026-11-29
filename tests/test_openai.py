@@ -6,6 +6,7 @@ Nada aqui chama a API real. O teste marcado `provider_real` só roda com a chave
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 from typing import Any
@@ -183,6 +184,21 @@ def test_flex_e_esforco_configuravel() -> None:
     assert corpo["reasoning"] == {"effort": "low"}
     assert corpo["input"][0]["content"][0]["detail"] == "high"
     assert metricas.custo_usd == pytest.approx((3420 * 1 + 600 * 5) / 1e6 * 0.5)
+
+
+def test_releitura_usa_o_esforco_da_escalada() -> None:
+    # O modelo de escalada pode não aceitar "none" (gpt-6.1-sol: só low a max).
+    servidor = Servidor((200, resposta_gravada()), (200, resposta_gravada()))
+    adaptador, _ = leitor(
+        servidor,
+        leitor_visual_esforco_raciocinio="none",
+        leitor_visual_esforco_raciocinio_escalada="low",
+    )
+    asyncio.run(adaptador.ler(pedido()))
+    assert servidor.requisicoes[0]["reasoning"] == {"effort": "none"}
+    pedido_releitura = dataclasses.replace(pedido(), etapa=EtapaVisual.RELEITURA)
+    asyncio.run(adaptador.ler(pedido_releitura))
+    assert servidor.requisicoes[1]["reasoning"] == {"effort": "low"}
 
 
 def test_sem_esforco_omite_parametro() -> None:

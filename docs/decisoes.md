@@ -551,3 +551,212 @@ aprovado com as sugestões para as cinco dúvidas.
      leitura do OCR fake do original, que ainda "via" o valor apagado. Com as regras
      ativas, isso aprovava a alucinação. Agora as palavras dentro da caixa apagada saem da
      gravação, como faria o OCR real sobre a imagem borrada.
+
+## 2026-11-20 · Preparação do Portão 2+3 (avaliador)
+
+Feito antes do gabarito real, sobre o sintético e sem provider real. Quatro entregas em
+paralelo (diagnóstico, confiança, recálculo da decisão, estimativa de custo).
+
+### Diagnóstico da etapa que deixou passar (`avaliacao/diagnostico.py`)
+
+115. **Uma categoria por caso, por precedência:** `CAMPO_APAGADO` → `RELEITURA_INTRODUZIU`
+     → `DUPLA_LEITURA_CONCORDOU_ERRADO` → `ANCORAGEM_TOLERANTE_CONFUSAO` →
+     `ANCORAGEM_TOLERANTE_PONTUACAO` → `REGRAS_NAO_PEGARAM` → `VLM_ERROU_OCR_CONFIRMOU` →
+     `OUTRA`. Etapas mais específicas e mais tardias primeiro; com releitura trocando o valor
+     e o VLM principal também errado, a culpa vai para quem confirmou (a ancoragem).
+     Descartado: várias categorias por caso (contagem ambígua).
+116. **Tipo de casamento recalculado no avaliador** a partir das palavras do OCR que
+     ancoraram o campo (exato, pontuação ou confusão), sem mexer em `app/core/ancoragem.py`.
+     Com releitura confirmada, vale a ancoragem que aprovou o campo. Descartado: gravar o
+     tipo no `ResultadoAncoragem`.
+117. **`REGRAS_NAO_PEGARAM` = troca de campo:** com ancoragem exata, o erro passou pelo OCR
+     e pelas regras; conta como das regras só quando o valor errado é o valor de outro campo
+     do mesmo documento no gabarito. Os ids das regras aplicadas saem em todo caso, para
+     reclassificação manual. Descartados: "o campo tinha regra e deu VALIDO" (todo CPF
+     escapado viraria regra) e distância de edição (limiar arbitrário).
+118. **O registro guarda só booleanos, status e ids** (correto antes e depois da releitura,
+     casamento, status das regras, ids das regras), nunca valores (invariante 10).
+
+### Confiança estatística (`avaliacao/estatistica.py`, `confianca.py`)
+
+119. **Clopper-Pearson exato, sem scipy.** O veredito usa o limite superior unilateral de
+     95%: "demonstrada" (limite < meta), "não demonstrada por amostra pequena" ou "violada"
+     (taxa observada ≥ meta, ou qualquer alucinação). O relatório mostra também o IC
+     bilateral. Com 0 erros, a meta de 0,5% exige 598 críticos aprovados. Descartado: o
+     superior do bilateral (equivale a 97,5% unilateral).
+120. **Alucinação usa a mesma tolerância de 0,5% para "demonstrada"**, e qualquer
+     alucinação viola. Descartado: declarar a meta zero indemonstrável (status sem
+     informação).
+121. **A seção "Metas" continua com o veredito pontual** (taxa observada × meta); o
+     veredito estatístico fica na seção de confiança. O relatório do portão usa o
+     estatístico.
+
+### Recálculo da decisão (`avaliacao/redecisao.py`)
+
+122. **As 4 combinações de `APROVAR_CRITICO_NAO_VERIFICAVEL` × `CRITICO_AUSENTE` são
+     recalculadas chamando `decisao.decidir` de verdade** sobre os intermediários do
+     rastro. Só `Rastro.preparados` (campos depois da releitura) foi exposto; o pacote de
+     auditoria e o contrato não mudam. O resultado passa pelo próprio `metricas.registrar`.
+     A opção da rodada também é recalculada e comparada com a resposta da esteira;
+     divergência aparece no relatório. Conferido no sintético: idêntico às 4 rodadas reais.
+     Descartados: reimplementar a decisão no avaliador e rodar 4 vezes com provider pago.
+123. **"422 por motivo" nesta seção conta documentos**, não ocorrências (a métrica
+     `taxa_422_por_motivo` existente conta ocorrências).
+
+### Estimativa de custo e orçamento (`avaliacao/estimativa.py`)
+
+124. **`--estimar` não chama provider.** Tokens: médias medidas de um `relatorio.json`
+     anterior (`--base`, só para a mesma etapa e o mesmo modelo) ou o plano, mas nunca
+     abaixo do tamanho real do prompt + schema: no desenho único da identidade são cerca de
+     5.000 tokens de texto, contra 1.500 do plano. Faixa de ±25% nos tokens.
+125. **Taxa de releitura padrão 0,6 por documento** (premissa do plano), faixa de ×0,5 a ×2
+     até a calibração no gabarito real.
+126. **`orcamento_brl` comparado com a estimativa alta**, e a rodada não começa se passar.
+     Durante a rodada, novas chamadas são recusadas depois que o custo medido passa do teto;
+     as chamadas em voo terminam (excedente de até `concorrencia` documentos) e o relatório
+     parcial é gravado, servindo de `--base` na próxima. No modo Batch só vale o bloqueio
+     pela estimativa. Com provider `fake`, custo zero e nada bloqueado.
+
+### Rascunho do relatório do portão (`avaliacao/portao.py`)
+
+127. **`uv run portao` só lê os `relatorio.json`** (ajuste, holdout e baselines da Fase 1) e
+     não recalcula métricas. Veredito combinado: "NÃO PASSOU" se alguma meta está violada,
+     "PASSOU" só com as duas demonstradas, "INCONCLUSIVO" no resto; sem holdout, é
+     provisório. `versao_pipeline` diferente entre ajuste e holdout invalida o veredito.
+     Baseline de outra partição sai das tabelas por dimensão (populações diferentes).
+     Descartado: usar o veredito pontual da seção "Metas" (decisão 121).
+
+## 2026-11-20 · Tabelas das regras
+
+128. **Tabela do IBGE carregada:** a API de localidades voltou a responder neste ambiente;
+     `uv run tabelas municipios` gravou 5.571 municípios das 27 UFs
+     (`app/regras/tabelas/municipios.csv`, versão 2026-11-20). A naturalidade do RG passa
+     a ser verificada (município × UF); nome fora da tabela, inclusive nome histórico ainda
+     não cadastrado em `municipios_historicos`, continua `NAO_VERIFICAVEL` com
+     `FORA_DA_TABELA`. Campo informativo: não muda a decisão. A CBO continua ausente: a
+     página de download do MTE exige captcha, que não foi contornado.
+
+## 2026-11-28 · Primeiro gabarito real e normalização
+
+Respostas do responsável à revisão do primeiro lote do gabarito real (6 imagens, fora do git
+em `gabarito/gabarito-ocr-v2/`).
+
+129. **Órgão emissor identificado no documento vale, com ou sem UF.** O RG antigo de SP não
+     tem campo "órgão expedidor" com rótulo: no verso aparece "IIRGD.SSP.SP" (sob a
+     assinatura do delegado), na frente "Estado de São Paulo · Secretaria da Segurança
+     Pública". Se identificado, o órgão é registrado no gabarito e pode ser devolvido, com
+     a UF quando ela também foi identificada; `IIRGD.SSP.SP` → `SSP/SP`. Novo tipo de valor
+     `ORGAO_EMISSOR` (`orgao_emissor` e `orgao_emissor_identidade`), canônico `SIGLA/UF` ou
+     só `SIGLA`: "SSP/SP", "SSP-SP", "SSP SP", "SSPSP", "S.S.P./SP" e "IIRGD.SSP.SP" dão
+     `SSP/SP`; o nome por extenso da secretaria de segurança dá `SSP`. Só `SSP` é separado
+     quando vem colado à UF (como na tabela de órgãos), para não partir siglas como `SESP`.
+     No avaliador, a mesma sigla com e sem UF conta como igual (`equivalentes`); UFs
+     diferentes não. Descartado: comparar o órgão como texto livre (contava `SSP-SP` ×
+     `SSP/SP` como erro).
+130. **UF a partir do nome do estado:** o normalizador de UF aceita "ESTADO DE SÃO PAULO",
+     "São Paulo" etc. (a frente do RG antigo só traz o nome do estado).
+131. **Série da CTPS física é só número.** O sufixo "-UF" do carimbo ("04217-SP") é a UF, não a
+     série. Novo tipo `SERIE_CTPS`: dígitos, com o sufixo de UF descartado; sufixo que não é
+     UF, ou letra no meio, não normaliza. Descartado: série alfanumérica (contava a leitura
+     literal do carimbo como erro). Pendente: a série também pode ser identificada pelo CPF
+     impresso na CTPS física (número = 7 primeiros dígitos, série = 4 seguintes, como na
+     digital); ainda não implementado, ver a pergunta registrada no relatório da revisão.
+132. **Texto: indicador ordinal (º) e sinal de grau (°) são o mesmo caractere** na
+     normalização (impressão e leitura confundem os dois, como em "Nº"/"N°").
+133. **Gabarito sem dupla conferência:** o primeiro lote foi conferido por uma pessoa só.
+     Fica registrado como limitação: o erro escapado medido nele inclui o erro do próprio
+     gabarito. As 6 linhas ficam todas na partição `ajuste` (com 6 imagens, o holdout
+     teria 1 item e não serviria para o número final).
+
+`VERSAO_SCHEMAS` passa a 0.4.
+134. **CPF impresso confere número e série da CTPS física, sem preencher.** Nas CTPS físicas
+     mais novas, número = 7 primeiros dígitos do CPF e série = 4 seguintes. A CTPS física
+     ganha o campo informativo `cpf` (com dígito verificador) e a regra
+     `ctps_fisica.cpf_confere`: com CPF válido, se número e série batem, os dois ficam
+     confirmados; se só um bate (modelo novo), o outro fica `SUSPEITO`
+     (`VALOR_INCOERENTE`); se nenhum bate, é modelo antigo e a regra não se aplica. O CPF
+     nunca preenche nem corrige a série (invariante 4). Descartado: derivar a série do CPF
+     quando não lida, como na CTPS digital (na física o número pode ser independente do
+     CPF, e um valor derivado entraria como lido). `VERSAO_SCHEMAS` passa a 0.5.
+
+## 2026-11-28 · Primeira rodada real e ancoragem
+
+Primeira rodada da esteira real (gpt-6.1-terra + gpt-6.1-sol, PaddleOCR medium) no lote de 6
+imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas na ancoragem.
+
+135. **Campos deduzidos são ancorados pelo texto de origem (opção "a" do responsável).**
+     Órgão e UF do RG (antigo e 2018–2022) e série e UF da CTPS física não têm rótulo próprio
+     no documento. A definição do campo declara a dedução (`DefinicaoCampo.deducao`) e a
+     ancoragem aceita o valor do VLM quando o texto de onde ele se deduz está no OCR, por
+     código determinístico (`confirmar_deducao`), sem exigir rótulo nem região:
+     - órgão: uma janela do OCR que normaliza para o mesmo órgão, só com sigla de órgão
+       conhecido (`SSP`); se o texto traz o órgão com UF, só essa forma vale
+       ("IIRGD.SSP" não confirma `SSP/RJ` dentro de "IIRGD.SSP.SP");
+     - UF do RG: o órgão com essa UF ("IIRGD.SSP.SP") ou "ESTADO DE <nome>"; a UF da
+       naturalidade ("CIDADE - SP") nunca confirma a de emissão;
+     - série e UF da CTPS: o carimbo "dígitos-UF".
+     A invariante 1 continua: o campo precisa de leitura `LEGIVEL` do VLM, desta
+     confirmação pelo OCR e das regras. Descartados: (b) tornar os campos informativos;
+     (c) manter, com todo RG antigo de SP em revisão.
+136. **Rótulo em duas linhas** ("REGISTRO" sobre "GERAL"): a busca de rótulos também
+     considera pares de trechos curtos empilhados e alinhados à esquerda.
+137. **Valor acima da linha do rótulo** (formulário com linha pontilhada): nova medida
+     `acima_max_alturas` na região de ancoragem, desligada no padrão e 3 alturas na CTPS
+     física (`ANCORAGEM_REGIOES`).
+138. **Aquecimento do OCR no avaliador:** o PaddleOCR é carregado antes da primeira leitura,
+     como a API faz no startup (a primeira leitura passava dos 30 s do tempo limite).
+139. **Teste do campo apagado sem campos deduzidos:** apagar um ponto da imagem não apaga a
+     informação de onde o campo se deduz, e devolver o valor deduzido não é alucinação.
+
+`VERSAO_SCHEMAS` passa a 0.6. Em aberto: documento cortado com todos os críticos visíveis
+(a CNH do lote foi recusada como `DOCUMENTO_CORTADO`).
+140. **Prompt: exceção estreita para órgão e UF emissora.** Os prompts de extração
+     (`leitura_visual.md`, `extracao.md`) proíbem deduzir um campo de outro; o modelo
+     devolvia órgão e UF do verso do RG antigo como `AUSENTE`, contra a decisão 129. Nova
+     exceção: órgão e UF sem campo próprio podem ser identificados pelo nome ou sigla do órgão
+     impressos (cabeçalho ou assinatura de quem emite), transcritos como aparecem e com
+     `rotulo_visto` vazio. Sem exemplo de valor (invariante 7). Conferido no lote real de 6
+     imagens (invariante 12): aprovados 2 → 3, críticos aprovados 4 → 10, erro escapado 0 →
+     0, alucinação 0 → 0; o modo medição (só o VLM) teve 1 erro em 18 críticos, barrado pela
+     esteira. A amostra é pequena demais para demonstrar a meta (limite superior 25,9%).
+141. **Documento cortado segue pela esteira (responsável, 2026-11-28).** O corte (contorno
+     colado na borda além de `QUALIDADE_CORTE_MAX`) deixa de reprovar no pré-processamento:
+     fica registrado na auditoria (`AvaliacaoQualidade.cortado`) e a decisão de sempre
+     cuida do que o corte esconder (crítico `AUSENTE` → revisão; `ILEGIVEL` → 422). Caso
+     real: a CNH do primeiro lote tinha o rodapé do verso cortado, com todos os críticos
+     visíveis e ancorados. `QUALIDADE_CORTE_REPROVA=true` volta ao 422 `DOCUMENTO_CORTADO`,
+     que continua no contrato. Descartado: manter o 422 por padrão.
+
+## 2026-11-29 · Escalada com a OpenAI real
+
+142. **Esforço de raciocínio próprio para a releitura.** A releitura dirigida (modelo de
+     escalada) nunca rodou nas rodadas reais: o adaptador mandava o mesmo
+     `reasoning.effort = "none"` da leitura principal, e o gpt-6.1-sol responde 400 ("'none' is
+     not supported…; supported values are low, medium, high, xhigh, max", texto do próprio erro
+     da API). O campo ficava sem releitura e ia para revisão; o custo da escalada aparecia como
+     zero. Nova configuração `LEITOR_VISUAL_ESFORCO_RACIOCINIO_ESCALADA` (padrão `low`, o menor
+     aceito), usada nas chamadas de releitura; entra em `versao_pipeline`
+     (`raciocinio:<principal>/<escalada>`). A estimativa de custo avisa que os tokens de
+     raciocínio da escalada não estão no plano. Conferido com uma chamada real num recorte
+     sintético. Descartado: omitir o parâmetro na releitura (o padrão do modelo pode ser um
+     esforço maior e mais caro, sem controle).
+143. **O avaliador explica por que cada documento não foi aprovado** (`avaliacao/nao_aprovados.py`),
+     sem novas chamadas: por documento não aprovado, os campos críticos que bloquearam, com
+     leitura, ancoragem (status e detalhe), validação (motivos e regras) e releitura
+     (`EXECUTADA`, `NAO_EXECUTADA` com o motivo, ou `NAO_DISPARADA`); agregados de motivos por
+     campo e de detalhe da ancoragem dos críticos. Só ids, códigos e nomes de campo. O
+     registro é separado de `metricas.registrar` para o recálculo das opções (decisão 122) não
+     herdar os bloqueios da rodada. Motivo: na primeira rodada real foi preciso rodar a esteira
+     à parte, com custo de API, para saber por que os RGs foram para revisão.
+144. **Gerador sintético cobre os casos do primeiro lote real.** Novos: RG antigo com órgão só
+     na linha "IIRGD.SSP.<UF>" e frente com "ESTADO DE <nome>"/"SECRETARIA DA SEGURANÇA
+     PÚBLICA"; CTPS física (valor acima da linha, série em carimbo "dígitos-UF", modelo novo com
+     CPF e antigo sem); página de contrato da CTPS física (422 `LADO_SEM_DADOS`); comprovante e
+     CPF digital; CNH cortada; crítico borrado (`ILEGIVEL`); VLM tirando a UF da naturalidade
+     (não ancora). Casos por posição fixa (ciclo de 12, blocos de 24) para não sumirem com a
+     semente. O exemplo de gabarito passa a 13 linhas, com todos os subtipos.
+145. **Imagens sintéticas determinísticas byte a byte.** O `Image.effect_noise` do Pillow usa o
+     `rand()` global da libc, que a semente do Python não controla (o sha256 mudava conforme a
+     ordem dos testes). O ruído passa a vir de `numpy.random.default_rng((semente, índice))`; o
+     teste do exemplo volta a comparar o sha256. A estimativa de custo e o campo apagado
+     passam a usar a mesma função de campos apagáveis (sem os deduzidos, decisão 139).

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from avaliacao import relatorio_confianca, relatorio_nao_aprovados
+
 
 def _pct(valor: float | None) -> str:
     return "—" if valor is None else f"{valor * 100:.2f}%"
@@ -298,4 +300,116 @@ def markdown(relatorio: dict[str, Any]) -> str:
             f"{sim[a['aprovado_medicao']]} | {sim[a['campo_apagado']]} |"
             for a in m["alucinacoes"]
         ]
+    linhas += _diagnostico(m.get("diagnostico"))
+    linhas += relatorio_confianca.secoes(m)
+    linhas += _opcoes_decisao(m.get("opcoes_decisao"))
+    linhas += _por_que_nao_aprovou(m, holdout=meta["particao"] == "holdout")
     return "\n".join(linhas) + "\n"
+
+
+def _diagnostico(diag: dict[str, Any] | None) -> list[str]:
+    """Etapa que deixou passar cada erro escapado ou alucinação em crítico aprovado."""
+    if diag is None:
+        return []
+    linhas = [
+        "",
+        "## Diagnóstico dos erros escapados e alucinações",
+        "",
+        "Campos críticos em documentos aprovados com valor errado ou inventado (inclui as "
+        "variantes do campo apagado), com a etapa que deixou passar. A sugestão é fixa por "
+        "categoria; a proposta de correção é escrita à mão.",
+        "",
+        "| Categoria | Casos |",
+        "|---|---|",
+    ]
+    linhas += [f"| {cat} | {n} |" for cat, n in diag["por_categoria"].items()]
+    if not diag["casos"]:
+        linhas += ["", "Nenhum erro escapado nem alucinação em campo crítico aprovado."]
+        return linhas
+    linhas += [
+        "",
+        "| Id | Campo | Subtipo | UF | Qualidade | Tipo | Categoria | Casamento | Regras | "
+        "Sugestão de onde corrigir |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    linhas += [
+        f"| {c['id']} | {c['campo']} | {c['subtipo']} | {c['uf']} | {c['qualidade']} | "
+        f"{c['tipo']} | {c['categoria']} | {c['casamento_ancoragem'] or '—'} | "
+        f"{', '.join(c['regras']) or '—'} | {c['sugestao']} |"
+        for c in diag["casos"]
+    ]
+    return linhas
+
+
+def _rotulo_opcao(o: dict[str, Any]) -> str:
+    nv = "aprova" if o["aprovar_nao_verificavel"] else "bloqueia"
+    ausente = "422" if o["critico_ausente"] == "422" else "revisão"
+    return f"NAO_VERIFICAVEL {nv} · AUSENTE {ausente}" + (" (rodada)" if o["da_rodada"] else "")
+
+
+def _opcoes_decisao(od: dict[str, Any] | None) -> list[str]:
+    """Efeito das decisões em aberto, recalculado a partir desta rodada (redecisao.py)."""
+    if not od:
+        return []
+    linhas = [
+        "",
+        "## Efeito das opções de decisão",
+        "",
+        "Decisão recalculada em cada combinação de `APROVAR_CRITICO_NAO_VERIFICAVEL` e "
+        "`CRITICO_AUSENTE`, com as mesmas leituras desta rodada (sem novas chamadas). "
+        "422 por motivo conta documentos.",
+        "",
+    ]
+    if od["divergencias_com_a_rodada"]:
+        linhas += [
+            f"> **Atenção:** o recálculo da opção da rodada divergiu da esteira em "
+            f"{len(od['divergencias_com_a_rodada'])} documento(s): "
+            f"{', '.join(od['divergencias_com_a_rodada'])}.",
+            "",
+        ]
+    linhas += [
+        "| Opção | Docs | Aprovado | Revisão | 422 | 422 por motivo | Erro escapado | "
+        "Alucinações em críticos aprovados |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for o in od["opcoes"].values():
+        d = o["desfechos"]
+        linhas.append(
+            f"| {_rotulo_opcao(o)} | {o['documentos']} | "
+            f"{_pct(o['taxa_aprovacao'])} ({d.get('APROVADO', 0)}) | "
+            f"{_pct(o['taxa_revisao'])} ({d.get('REVISAO', 0)}) | "
+            f"{_pct(o['taxa_422'])} ({d.get('RECUSADO', 0)}) | {_contagem(o['422_por_motivo'])} | "
+            f"{_pct(o['taxa_erro_escapado'])} ({o['erros_escapados']}/{o['criticos_aprovados']}) | "
+            f"{o['alucinacoes_criticos_aprovados']} "
+            f"({o['alucinacoes_criticos_aprovados_incluindo_campo_apagado']} com campo apagado) |"
+        )
+    linhas += [
+        "",
+        "### Por subtipo",
+        "",
+        "| Subtipo | Opção | Docs | Aprovado | Revisão | 422 | Erro escapado |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    subtipos = sorted({s for o in od["opcoes"].values() for s in o["por_subtipo"]})
+    for s in subtipos:
+        for o in od["opcoes"].values():
+            g = o["por_subtipo"].get(s)
+            if g is None:
+                continue
+            linhas.append(
+                f"| {s} | {_rotulo_opcao(o)} | {g['documentos']} | {_pct(g['taxa_aprovacao'])} | "
+                f"{_pct(g['taxa_revisao'])} | {_pct(g['taxa_422'])} | "
+                f"{_pct(g['taxa_erro_escapado'])} ({g['erros_escapados']}/{g['criticos_aprovados']}) |"
+            )
+    return linhas
+
+
+def _por_que_nao_aprovou(m: dict[str, Any], holdout: bool = False) -> list[str]:
+    """Por que cada documento não foi aprovado e onde a ancoragem falha (nao_aprovados.py).
+    Relatório sem as chaves (gerado antes delas) não tem a seção."""
+    if not relatorio_nao_aprovados.tem_chaves(m):
+        return []
+    linhas = ["", "## Por que não aprovou", "", relatorio_nao_aprovados.INTRO]
+    if holdout:
+        linhas += ["", relatorio_nao_aprovados.AVISO_HOLDOUT]
+    return linhas + relatorio_nao_aprovados.linhas(m, "###")

@@ -19,6 +19,9 @@ Fase 2 (segundo leitor):
 | Taxa de releitura  | campos críticos relidos ÷ campos críticos lidos; documentos com releitura |
 | Custo da escalada  | custo das chamadas de releitura, por documento e fração do total          |
 | Modo segundo leitor| erro escapado aprovando todo crítico LEGIVEL e ancorado (sem as regras)   |
+
+Por que não aprovou (avaliacao/nao_aprovados.py): os bloqueios de cada documento que não
+saiu APROVADO, a contagem dos motivos por campo crítico e o `detalhe` da ancoragem.
 """
 
 from __future__ import annotations
@@ -28,14 +31,20 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from operator import attrgetter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.api.contrato import StatusDocumento
 from app.core import decisao
 from app.core.erros import FalhaExtracao
 from app.core.pipeline import ResultadoPipeline
 from app.schemas.campos import Escrita, definicao
+from app.schemas.normalizacao import equivalentes
+from avaliacao import confianca, diagnostico
 from avaliacao.gabarito import ItemGabarito
+
+if TYPE_CHECKING:
+    from avaliacao.nao_aprovados import DocumentoNaoAprovado
+    from avaliacao.redecisao import Recalculo
 
 META_ERRO_ESCAPADO = 0.005
 META_CUSTO_MEDIO_BRL = 0.15
@@ -115,8 +124,16 @@ class RegistroCampo:
     # Segundo leitor: ancoragem antes da releitura, ancoragem efetiva e a releitura.
     ancoragem: str | None = None
     ancoragem_efetiva: str | None = None
+    ancoragem_detalhe: str | None = None  # `detalhe` da ancoragem antes da releitura
     releitura: str | None = None  # None | EXECUTADA | NAO_EXECUTADA
     concordancia: str | None = None
+    # Diagnóstico (avaliacao/diagnostico.py): só booleanos, status e ids, nunca valores.
+    casamento_ancoragem: str | None = None  # Casamento da ancoragem efetiva
+    correto_releitura: bool | None = None  # a leitura da releitura confere com o gabarito
+    releitura_trocou_valor: bool = False  # valor final veio da releitura, sem o VLM
+    status_validacao: str | None = None  # status agregado das regras no campo
+    regras: tuple[str, ...] = ()  # ids das regras aplicadas ao campo
+    valor_de_outro_campo: bool = False  # valor errado = valor conferido de outro campo
 
     @property
     def alucinacao(self) -> bool:
@@ -173,6 +190,10 @@ class RegistroCampo:
 class Registros:
     documentos: list[RegistroDocumento] = field(default_factory=list)
     campos: list[RegistroCampo] = field(default_factory=list)
+    # Recálculo da decisão nas opções em aberto (avaliacao/redecisao.py).
+    opcoes_decisao: Recalculo | None = None
+    # Bloqueios dos documentos não aprovados da rodada (avaliacao/nao_aprovados.py).
+    nao_aprovados: list[DocumentoNaoAprovado] = field(default_factory=list)
 
 
 def _desfecho(resultado: ResultadoPipeline) -> tuple[str, tuple[str, ...]]:
@@ -248,8 +269,11 @@ def registrar(registros: Registros, item: ItemGabarito, resultado: ResultadoPipe
         vlm = preparados_vlm.get(nome)
         if esperado.tem_valor:
             alvo = defn.normalizar(esperado.valor) or (esperado.valor or "").strip().upper()
-            correto = devolvido is not None and devolvido.valor_normalizado == alvo
-            correto_vlm = vlm is not None and vlm.valor_normalizado == alvo
+            tipo = defn.tipo_valor
+            correto = devolvido is not None and equivalentes(
+                tipo, devolvido.valor_normalizado, alvo
+            )
+            correto_vlm = vlm is not None and equivalentes(tipo, vlm.valor_normalizado, alvo)
         anc = rastro.ancoragens.get(nome)
         rel = rastro.releituras.get(nome)
         efetiva = anc.status.value if anc else None
@@ -277,10 +301,14 @@ def registrar(registros: Registros, item: ItemGabarito, resultado: ResultadoPipe
                 manuscrito=defn.escrita is Escrita.MANUSCRITO,
                 ancoragem=anc.status.value if anc else None,
                 ancoragem_efetiva=efetiva,
+                ancoragem_detalhe=(anc.detalhe or None) if anc else None,
                 releitura=None
                 if rel is None
                 else ("EXECUTADA" if rel.executada else "NAO_EXECUTADA"),
                 concordancia=rel.concordancia if rel else None,
+                **diagnostico.evidencias(
+                    item, nome, rastro, devolvido.valor_normalizado if devolvido else None
+                ),
             )
         )
 
@@ -637,8 +665,25 @@ def calcular(
         "piores_casos": _piores_casos(docs, campos),
         "erros_escapados": erros_escapados,
         "alucinacoes": alucinacoes,
+        "diagnostico": diagnostico.calcular(todos_campos),
+        "confianca": confianca.calcular(registros, META_ERRO_ESCAPADO),
+        "comparacao_medicao": confianca.comparacao_medicao(registros, META_ERRO_ESCAPADO),
+        "opcoes_decisao": _opcoes_decisao(registros),
+        **_nao_aprovados(registros, campos),
     }
 
 
 def _meta(valor: float | None, criterio: Callable[[float], bool]) -> dict[str, Any]:
     return {"valor": valor, "atingida": None if valor is None else criterio(valor)}
+
+
+def _opcoes_decisao(registros: Registros) -> dict[str, Any] | None:
+    from avaliacao import redecisao  # importa este módulo: evita o ciclo na carga
+
+    return redecisao.calcular(registros.opcoes_decisao)
+
+
+def _nao_aprovados(registros: Registros, campos: Sequence[RegistroCampo]) -> dict[str, Any]:
+    from avaliacao import nao_aprovados  # importa este módulo: evita o ciclo na carga
+
+    return nao_aprovados.calcular(registros.nao_aprovados, campos)

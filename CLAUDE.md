@@ -107,6 +107,7 @@ Atualize esta seção à medida que os comandos existirem.
 - `make openapi`: regenera `docs/openapi.json`; o teste de contrato falha se ele divergir
 - `make avaliar CONFIG=<arquivo> PARTICAO=ajuste MODO=padrao|flex|batch`: o padrão roda o gabarito sintético com os fakes; rodadas OpenAI em `avaliacao/configs/openai-*.toml`
 - `make comparar RELATORIOS="<a>/relatorio.json <b>/relatorio.json"`: rodadas lado a lado (desenho, modelo, esforço)
+- `uv run portao --ajuste <relatorio.json> [--holdout <relatorio.json>] [--baseline <relatorio.json> ...] --saida <arquivo.md>`: rascunho do relatório do Portão 2+3 a partir das rodadas (só lê os JSON)
 - `uv run gabarito {sintetico,importar-csv,particionar,validar,estratificar,apagar-campos}`: ver `docs/gabarito.md`
 - `uv run limpeza [--loop]`: job de limpeza do TTL
 - `uv run medir-ocr --imagens <dir> [--limite N]`: tempo e memória do PaddleOCR por imagem (rodar no container)
@@ -125,7 +126,7 @@ Do plano:
 - Tamanho do gabarito e quantidade mínima de exemplos por subtipo e UF.
 
 Levantadas na preparação do repositório:
-- Onde está o gabarito e em que formato: [A PREENCHER]
+- Onde está o gabarito e em que formato: CSV do importador (`docs/exemplos/exemplo-gabarito/`) + imagens, fora do git em `gabarito/`; primeiro lote com 6 imagens em 2026-11-28 (decisões 129 a 133). Falta volume: cerca de 1.400 a 2.000 documentos para o portão, conforme a taxa de críticos aprovados por documento (ver `docs/exemplos/exemplo-gabarito/README.md`).
 - ~~`NAO_VERIFICAVEL` em campo crítico bloqueia o `APROVADO`?~~: resolvido em 2026-11-12, bloqueia (configurável); todo RG fora de SP vai para revisão (decisão 101).
 - Contratos manuscritos da CTPS física: a tabela de campos os trata como informativos, mas a seção "Nunca fazer" os chama de campo manuscrito crítico.
 - ~~Campo crítico `AUSENTE`: 422 ou revisão?~~: resolvido em 2026-11-12, revisão, configurável em `CRITICO_AUSENTE` (decisão 101).

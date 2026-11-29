@@ -30,15 +30,15 @@ from enum import StrEnum
 from app.api.contrato import StatusLeitura
 from app.config import RegiaoAncoragem, Settings
 from app.providers.interfaces import Caixa, CampoLido, LeituraTexto, Palavra
-from app.schemas.campos import DefinicaoCampo, Escrita
-from app.schemas.normalizacao import TipoValor
+from app.schemas.campos import Deducao, DefinicaoCampo, Escrita
+from app.schemas.normalizacao import SIGLAS_ORGAO, TipoValor, equivalentes, normalizar
 
 IMPLEMENTADO = True
 VERSAO_ANCORAGEM = "1.0"
 
 _LIDOS = (StatusLeitura.LEGIVEL, StatusLeitura.PARCIAL)
 _NUMERICOS = {TipoValor.CPF, TipoValor.DATA, TipoValor.DIGITOS}
-_LETRAS = {TipoValor.TEXTO, TipoValor.UF, TipoValor.CATEGORIA_CNH}
+_LETRAS = {TipoValor.TEXTO, TipoValor.UF, TipoValor.CATEGORIA_CNH, TipoValor.ORGAO_EMISSOR}
 _CORINGA = "?"
 
 
@@ -174,9 +174,13 @@ def na_regiao(rotulo: Caixa, valor: Caixa, regiao: RegiaoAncoragem) -> bool:
             valor.x >= fim_rotulo - 0.5 * h
             and valor.x - fim_rotulo <= regiao.direita_max_alturas * h
         )
+    folga = regiao.abaixo_folga_alturas * h
     abaixo = valor.y - (rotulo.y + rotulo.altura)
     if -0.5 * h <= abaixo <= regiao.abaixo_max_alturas * h:
-        folga = regiao.abaixo_folga_alturas * h
+        return valor.x <= fim_rotulo + folga and valor.x + valor.largura >= rotulo.x - folga
+    # Formulário com linha pontilhada: o valor fica escrito logo acima da linha do rótulo.
+    acima = rotulo.y - (valor.y + valor.altura)
+    if regiao.acima_max_alturas > 0 and -0.5 * h <= acima <= regiao.acima_max_alturas * h:
         return valor.x <= fim_rotulo + folga and valor.x + valor.largura >= rotulo.x - folga
     return False
 
@@ -223,6 +227,22 @@ def trechos(palavras: Sequence[Palavra], tamanho_max: int) -> list[Trecho]:
             atual.append(proxima)
             resultado.append(Trecho(tuple(atual)))
     return resultado
+
+
+def empilhados(candidatos: Sequence[Trecho], palavras_max: int = 2) -> list[Trecho]:
+    """Pares de trechos curtos um logo abaixo do outro, alinhados à esquerda: rótulos
+    impressos em duas linhas ("REGISTRO" sobre "GERAL"). Só para procurar rótulos."""
+    curtos = [c for c in candidatos if len(c.palavras) <= palavras_max]
+    pares: list[Trecho] = []
+    for de_cima in curtos:
+        a = de_cima.caixa
+        h = max(1, a.altura)
+        for de_baixo in curtos:
+            b = de_baixo.caixa
+            vao = b.y - (a.y + a.altura)
+            if -0.3 * h <= vao <= 0.8 * h and abs(b.x - a.x) <= 1.5 * h and b.altura <= 1.5 * h:
+                pares.append(Trecho(de_cima.palavras + de_baixo.palavras))
+    return pares
 
 
 def encontrar_rotulos(
@@ -324,6 +344,91 @@ def localizar_valor(
     return min(melhores, key=_Candidato.ordem), incompativel
 
 
+# --- Campos deduzidos (decisão 135) --------------------------------------------------------------
+
+_CARIMBO_SERIE = re.compile(r"\b(\d{3,7})\s*[-–]?\s*([A-Z]{2})\b")
+
+
+def _sem_acento(texto: str) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", texto.upper()) if not unicodedata.combining(c)
+    )
+
+
+def _janelas(texto: str, tamanho_max: int = 5) -> list[str]:
+    """Sequências contíguas de tokens (letras e dígitos) do texto, preservando a pontuação
+    entre eles: "Delegado IIRGD.SSP.SP" → "IIRGD.SSP.SP", "SSP.SP", "IIRGD.SSP"…"""
+    pos = [(m.start(), m.end()) for m in re.finditer(r"[A-Z0-9]+", texto)]
+    return [
+        texto[pos[i][0] : pos[j][1]]
+        for i in range(len(pos))
+        for j in range(i, min(len(pos), i + tamanho_max))
+    ]
+
+
+def _orgao_com_sigla_conhecida(janela: str) -> str | None:
+    """Órgão normalizado só quando a sigla é de órgão conhecido (evita "FELIZ/SP")."""
+    orgao = normalizar(TipoValor.ORGAO_EMISSOR, janela)
+    if orgao is None or orgao.split("/")[0] not in SIGLAS_ORGAO:
+        return None
+    return orgao
+
+
+def _fonte_da_deducao(deducao: Deducao, valor: str, texto: str) -> str | None:
+    """Nome da fonte quando `texto` (do OCR) sustenta o valor normalizado; senão None."""
+    texto = _sem_acento(texto)
+    if deducao is Deducao.SERIE_DO_CARIMBO:
+        if any(m.group(1) == valor for m in _CARIMBO_SERIE.finditer(texto)):
+            return "carimbo"
+        return None
+    if deducao is Deducao.UF_DO_CARIMBO:
+        if any(m.group(2) == valor for m in _CARIMBO_SERIE.finditer(texto)):
+            return "carimbo"
+        return None
+    janelas = _janelas(texto)
+    orgaos = [o for j in janelas if (o := _orgao_com_sigla_conhecida(j)) is not None]
+    com_uf = [o for o in orgaos if "/" in o]
+    if deducao is Deducao.ORGAO:
+        # Se o texto traz o órgão com UF, só essa forma vale: um pedaço sem UF
+        # ("IIRGD.SSP" dentro de "IIRGD.SSP.SP") não pode confirmar outra UF.
+        for orgao in com_uf or orgaos:
+            if equivalentes(TipoValor.ORGAO_EMISSOR, orgao, valor):
+                return "orgao"
+        return None
+    if deducao is Deducao.UF_DO_ORGAO_OU_ESTADO:
+        if any(o.endswith(f"/{valor}") for o in com_uf):
+            return "orgao"
+        for janela in janelas:
+            if janela.startswith("ESTADO D") and normalizar(TipoValor.UF, janela) == valor:
+                return "estado"
+    return None
+
+
+def confirmar_deducao(
+    definicao: DefinicaoCampo, texto_vlm: str, candidatos: Sequence[Trecho]
+) -> tuple[Trecho, str] | None:
+    """Campo sem rótulo próprio: o valor do VLM é confirmado se o texto de onde ele se
+    deduz está no OCR. Sem rótulo nem região; código determinístico (decisão 135)."""
+    if definicao.deducao is None:
+        return None
+    valor = definicao.normalizar(texto_vlm)
+    if valor is None:
+        return None
+    achados = [
+        (trecho, fonte)
+        for trecho in candidatos
+        if (
+            fonte := _fonte_da_deducao(
+                definicao.deducao, valor, " ".join(p.texto for p in trecho.palavras)
+            )
+        )
+    ]
+    if not achados:
+        return None
+    # O menor trecho que sustenta o valor (a caixa serve de recorte na releitura).
+    return min(achados, key=lambda a: (len(a[0].palavras), a[0].caixa.largura))
+
+
 def ancorar_campo(
     definicao: DefinicaoCampo,
     lido: CampoLido | None,
@@ -340,10 +445,28 @@ def ancorar_campo(
     if candidatos is None:
         candidatos = trechos(leitura_texto.palavras, parametros.palavras_max)
     nomes_rotulo = [r for r in (lido.rotulo_visto, *definicao.rotulos) if r.strip()]
-    rotulos = encontrar_rotulos(candidatos, nomes_rotulo, parametros.rotulo_similaridade_min)
+    rotulos = encontrar_rotulos(
+        [*candidatos, *empilhados(candidatos)], nomes_rotulo, parametros.rotulo_similaridade_min
+    )
     candidato, incompativel = localizar_valor(
         lido.texto_literal, definicao.tipo_valor, candidatos, rotulos, parametros, nomes_rotulo
     )
+
+    deduzido = (
+        None
+        if incompativel
+        or (candidato is not None and candidato.diferencas == 0 and candidato.na_regiao)
+        else confirmar_deducao(definicao, lido.texto_literal, candidatos)
+    )
+    if deduzido is not None:
+        trecho_origem, fonte = deduzido
+        return ResultadoAncoragem(
+            nome,
+            StatusAncoragem.ANCORADO,
+            palavras_ids=trecho_origem.ids,
+            caixa_valor=trecho_origem.caixa,
+            detalhe=f"deduzido:{fonte}",
+        )
 
     if candidato is None:
         return ResultadoAncoragem(

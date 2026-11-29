@@ -77,6 +77,10 @@ def test_documento_cortado(config) -> None:
     imagem = foto(cartao(1100, 700), (800, 250))  # sai pela direita
     _, avaliacao = _avaliar(imagem, config)
     assert avaliacao.corte is not None and avaliacao.corte > config.qualidade_corte_max
+    # Padrão (decisão 141): fica registrado e segue pela esteira.
+    assert avaliacao.cortado and avaliacao.reprovacoes == []
+    reprova = config.model_copy(update={"qualidade_corte_reprova": True})
+    _, avaliacao = _avaliar(imagem, reprova)
     assert [m.codigo.value for m in avaliacao.reprovacoes] == ["DOCUMENTO_CORTADO"]
 
 
