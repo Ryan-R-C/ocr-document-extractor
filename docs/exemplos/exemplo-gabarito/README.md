@@ -26,8 +26,8 @@ uv run gabarito validar --manifesto dados/sintetico/manifesto-exemplo.jsonl
 ```
 
 O manifesto fica ao lado das imagens porque `arquivo` é relativo ao diretório dele. O
-resultado é igual a `manifesto-exemplo.jsonl`, salvo o `sha256`, que acompanha os bytes da
-imagem gerada na sua máquina (o teste `tests/test_exemplo_gabarito.py` garante o resto).
+resultado é igual a `manifesto-exemplo.jsonl`, inclusive o `sha256`: a mesma semente gera os
+mesmos bytes, com as versões do `uv.lock` (o teste `tests/test_exemplo_gabarito.py` confere).
 
 ## Colunas do CSV
 
