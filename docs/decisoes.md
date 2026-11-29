@@ -748,3 +748,15 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      registro é separado de `metricas.registrar` para o recálculo das opções (decisão 122) não
      herdar os bloqueios da rodada. Motivo: na primeira rodada real foi preciso rodar a esteira
      à parte, com custo de API, para saber por que os RGs foram para revisão.
+144. **Gerador sintético cobre os casos do primeiro lote real.** Novos: RG antigo com órgão só
+     na linha "IIRGD.SSP.<UF>" e frente com "ESTADO DE <nome>"/"SECRETARIA DA SEGURANÇA
+     PÚBLICA"; CTPS física (valor acima da linha, série em carimbo "dígitos-UF", modelo novo com
+     CPF e antigo sem); página de contrato da CTPS física (422 `LADO_SEM_DADOS`); comprovante e
+     CPF digital; CNH cortada; crítico borrado (`ILEGIVEL`); VLM tirando a UF da naturalidade
+     (não ancora). Casos por posição fixa (ciclo de 12, blocos de 24) para não sumirem com a
+     semente. O exemplo de gabarito passa a 13 linhas, com todos os subtipos.
+145. **Imagens sintéticas determinísticas byte a byte.** O `Image.effect_noise` do Pillow usa o
+     `rand()` global da libc, que a semente do Python não controla (o sha256 mudava conforme a
+     ordem dos testes). O ruído passa a vir de `numpy.random.default_rng((semente, índice))`; o
+     teste do exemplo volta a comparar o sha256. A estimativa de custo e o campo apagado
+     passam a usar a mesma função de campos apagáveis (sem os deduzidos, decisão 139).
