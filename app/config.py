@@ -107,6 +107,11 @@ class Settings(BaseSettings):
     leitor_visual_esforco_raciocinio: (
         Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None
     ) = "none"
+    # Releitura (modelo de escalada): esforço próprio, porque o modelo maior pode não aceitar
+    # "none" (o gpt-6.1-sol só aceita low a max; decisão 142).
+    leitor_visual_esforco_raciocinio_escalada: (
+        Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None
+    ) = "low"
     leitor_visual_max_tokens_saida: PositiveInt = 4_000
     modelos_imagem: dict[str, RegraImagemModelo] = Field(default_factory=dict)
     leitor_texto_provider: str = "paddleocr"
@@ -278,6 +283,7 @@ class Settings(BaseSettings):
     @field_validator(
         "provider_fallback",
         "leitor_visual_esforco_raciocinio",
+        "leitor_visual_esforco_raciocinio_escalada",
         "openai_api_key",
         "openai_base_url",
         "paddleocr_modelo_deteccao",

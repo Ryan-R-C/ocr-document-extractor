@@ -21,6 +21,7 @@ from app.config import Settings
 from app.providers.custo import calcular_custo
 from app.providers.interfaces import (
     ErroProvider,
+    EtapaVisual,
     ImagemRecusadaLocalmente,
     MetricasChamada,
     ModoChamada,
@@ -115,8 +116,13 @@ class LeitorVisualOpenAI:
             # Nada fica guardado no provider: o pacote de auditoria é nosso.
             "store": False,
         }
-        if self.settings.leitor_visual_esforco_raciocinio is not None:
-            corpo["reasoning"] = {"effort": self.settings.leitor_visual_esforco_raciocinio}
+        esforco = (
+            self.settings.leitor_visual_esforco_raciocinio_escalada
+            if pedido.etapa is EtapaVisual.RELEITURA
+            else self.settings.leitor_visual_esforco_raciocinio
+        )
+        if esforco is not None:
+            corpo["reasoning"] = {"effort": esforco}
         if pedido.modo is ModoChamada.FLEX:
             corpo["service_tier"] = "flex"
         return corpo

@@ -726,3 +726,17 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      real: a CNH do primeiro lote tinha o rodapé do verso cortado, com todos os críticos
      visíveis e ancorados. `QUALIDADE_CORTE_REPROVA=true` volta ao 422 `DOCUMENTO_CORTADO`,
      que continua no contrato. Descartado: manter o 422 por padrão.
+
+## 2026-11-29 · Escalada com a OpenAI real
+
+142. **Esforço de raciocínio próprio para a releitura.** A releitura dirigida (modelo de
+     escalada) nunca rodou nas rodadas reais: o adaptador mandava o mesmo
+     `reasoning.effort = "none"` da leitura principal, e o gpt-6.1-sol responde 400 ("'none' is
+     not supported…; supported values are low, medium, high, xhigh, max", texto do próprio erro
+     da API). O campo ficava sem releitura e ia para revisão; o custo da escalada aparecia como
+     zero. Nova configuração `LEITOR_VISUAL_ESFORCO_RACIOCINIO_ESCALADA` (padrão `low`, o menor
+     aceito), usada nas chamadas de releitura; entra em `versao_pipeline`
+     (`raciocinio:<principal>/<escalada>`). A estimativa de custo avisa que os tokens de
+     raciocínio da escalada não estão no plano. Conferido com uma chamada real num recorte
+     sintético. Descartado: omitir o parâmetro na releitura (o padrão do modelo pode ser um
+     esforço maior e mais caro, sem controle).

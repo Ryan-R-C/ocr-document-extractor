@@ -470,6 +470,12 @@ def estimar(
             f"raciocínio '{esforco}': tokens de raciocínio (cobrados como saída) não estão na "
             "estimativa do plano; use --base com uma rodada medida"
         )
+    esforco_escalada = settings.leitor_visual_esforco_raciocinio_escalada
+    if pagante and esforco_escalada not in (None, "none") and base is None:
+        avisos.append(
+            f"releitura com raciocínio '{esforco_escalada}': tokens de raciocínio da escalada "
+            "não estão na estimativa do plano; use --base com uma rodada medida"
+        )
     if pagante and settings.leitor_visual_detalhe == "low":
         avisos.append("detalhe 'low': os tokens de imagem estimados ficam acima do real")
     if any(u.item.arquivo.lower().endswith(".pdf") for u in unidades):
