@@ -6,8 +6,9 @@ Uso:
 
 Só lê os JSON: não roda a esteira nem recalcula métricas. As chaves vêm de
 `metricas.calcular` (`por`, `medicao`, `confianca`, `comparacao_medicao`, `diagnostico`,
-`opcoes_decisao`, `segundo_leitor`, custo, latência); um relatório antigo sem alguma delas
-tem a seção omitida, com aviso no documento e na saída de erro.
+`nao_aprovados`, `motivos_bloqueio`, `ancoragem_detalhe`, `opcoes_decisao`,
+`segundo_leitor`, custo, latência); um relatório antigo sem alguma delas tem a seção
+omitida, com aviso no documento e na saída de erro.
 
 Os baselines são as rodadas da Fase 1, sem segundo leitor: deles só se lê o modo medição.
 
@@ -26,6 +27,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from avaliacao import relatorio_nao_aprovados
 from avaliacao.estatistica import DEMONSTRADA, VIOLADA
 from avaliacao.relatorio import _brl, _contagem, _ms, _pct, _rotulo_opcao
 from avaliacao.relatorio_confianca import _ic
@@ -581,7 +583,23 @@ def _casos(doc: Documento, rodadas: list[Rodada]) -> None:
         ]
 
 
-# ---------------------------------------------------------------- 8. Opções de decisão
+# ---------------------------------------------------------------- 8. Por que não aprovou
+
+
+def _nao_aprovados(doc: Documento, rodadas: list[Rodada]) -> None:
+    doc.linhas += ["", "## Por que não aprovou", "", relatorio_nao_aprovados.INTRO]
+    for r in rodadas:
+        doc.linhas += ["", f"### {r.papel.capitalize()} · {r.nome}"]
+        falta = next((k for k in relatorio_nao_aprovados.CHAVES if r.metricas.get(k) is None), None)
+        if falta is not None:
+            doc.omitir("Por que não aprovou", r, f"metricas.{falta}")
+            continue
+        if "holdout" in (r.papel, r.particao):
+            doc.linhas += ["", relatorio_nao_aprovados.AVISO_HOLDOUT]
+        doc.linhas += relatorio_nao_aprovados.linhas(r.metricas, "####")
+
+
+# ---------------------------------------------------------------- 9. Opções de decisão
 
 
 def _opcoes(doc: Documento, rodadas: list[Rodada]) -> None:
@@ -654,6 +672,7 @@ def gerar(
     _taxas(doc, rodadas)
     _custo_latencia(doc, rodadas)
     _casos(doc, rodadas)
+    _nao_aprovados(doc, rodadas)
     _opcoes(doc, rodadas)
     doc.linhas += [
         "",
