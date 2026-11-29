@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from avaliacao import relatorio_confianca
+from avaliacao import relatorio_confianca, relatorio_nao_aprovados
 
 
 def _pct(valor: float | None) -> str:
@@ -303,6 +303,7 @@ def markdown(relatorio: dict[str, Any]) -> str:
     linhas += _diagnostico(m.get("diagnostico"))
     linhas += relatorio_confianca.secoes(m)
     linhas += _opcoes_decisao(m.get("opcoes_decisao"))
+    linhas += _por_que_nao_aprovou(m, holdout=meta["particao"] == "holdout")
     return "\n".join(linhas) + "\n"
 
 
@@ -401,3 +402,14 @@ def _opcoes_decisao(od: dict[str, Any] | None) -> list[str]:
                 f"{_pct(g['taxa_erro_escapado'])} ({g['erros_escapados']}/{g['criticos_aprovados']}) |"
             )
     return linhas
+
+
+def _por_que_nao_aprovou(m: dict[str, Any], holdout: bool = False) -> list[str]:
+    """Por que cada documento não foi aprovado e onde a ancoragem falha (nao_aprovados.py).
+    Relatório sem as chaves (gerado antes delas) não tem a seção."""
+    if not relatorio_nao_aprovados.tem_chaves(m):
+        return []
+    linhas = ["", "## Por que não aprovou", "", relatorio_nao_aprovados.INTRO]
+    if holdout:
+        linhas += ["", relatorio_nao_aprovados.AVISO_HOLDOUT]
+    return linhas + relatorio_nao_aprovados.linhas(m, "###")

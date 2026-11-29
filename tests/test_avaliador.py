@@ -225,6 +225,7 @@ def test_modo_medicao_e_secoes_da_fase_1(gabarito: Path, tmp_path: Path) -> None
         "Tokens por etapa",
         "Custo comparado ao plano",
         "Piores casos",
+        "Por que não aprovou",
     ):
         assert secao in texto
     # Ids no lugar de nomes de arquivo.
