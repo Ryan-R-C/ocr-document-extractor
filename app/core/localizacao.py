@@ -58,7 +58,9 @@ class LocalizadorPorOCR:
                 caixas[nome] = resultado.caixa_valor
                 continue
             lido = leitura_visual.campos.get(nome)
-            nomes = [r for r in ((lido.rotulo_visto if lido else ""), *defn.rotulos) if r.strip()]
+            nomes = mod_ancoragem.nomes_de_rotulo(
+                defn, lido.rotulo_visto if lido else "", parametros
+            )
             rotulos = mod_ancoragem.encontrar_rotulos(
                 candidatos, nomes, parametros.rotulo_similaridade_min
             )

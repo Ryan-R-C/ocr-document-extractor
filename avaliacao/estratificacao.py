@@ -29,7 +29,12 @@ def gerar(itens: list[ItemGabarito], minimo: int = 5) -> dict[str, Any]:
 
     celulas = []
     for subtipo in subtipos:
-        for uf in UFS:
+        # UF não identificada é o normal em documentos federais (CPF): entra como linha
+        # própria nos subtipos em que aparece, senão esses itens sumiriam da contagem.
+        nao_ident = any(
+            i.subtipo.value == subtipo and i.uf is UF.NAO_IDENTIFICADO for i in originais
+        )
+        for uf in UFS + ([UF.NAO_IDENTIFICADO.value] if nao_ident else []):
             for qualidade in QUALIDADES:
                 chave = (subtipo, uf, qualidade)
                 total = contagem.get(chave, 0)
@@ -81,7 +86,8 @@ def markdown(relatorio: dict[str, Any]) -> str:
         f"holdout {r['por_particao']['holdout']} · "
         f"sem partição {r['por_particao']['sem_particao']}",
         f"- Mínimo por célula: {r['minimo_por_celula']}",
-        f"- Células (subtipos presentes × 27 UFs × 3 qualidades): {r['celulas_total']} · "
+        f"- Células (subtipos presentes × 27 UFs × 3 qualidades, mais `NAO_IDENTIFICADO` "
+        f"onde houver): {r['celulas_total']} · "
         f"vazias **{r['celulas_vazias']}** · com poucos **{r['celulas_com_poucos']}** · "
         f"ok {r['celulas_ok']}",
         f"- Subtipos sem nenhum exemplo: {', '.join(r['subtipos_sem_exemplo']) or 'nenhum'}",
@@ -94,7 +100,8 @@ def markdown(relatorio: dict[str, Any]) -> str:
     celulas = relatorio["celulas"]
     for subtipo in sorted({c["subtipo"] for c in celulas}):
         linhas += ["", f"## {subtipo}", "", "| UF | foto | xerox | print |", "|---|---|---|---|"]
-        for uf in UFS:
+        ufs = list(dict.fromkeys(c["uf"] for c in celulas if c["subtipo"] == subtipo))
+        for uf in ufs:
             linha = [c for c in celulas if c["subtipo"] == subtipo and c["uf"] == uf]
             por_q = {c["qualidade"]: _marca(c) for c in linha}
             linhas.append(f"| {uf} | " + " | ".join(por_q[q] for q in QUALIDADES) + " |")
