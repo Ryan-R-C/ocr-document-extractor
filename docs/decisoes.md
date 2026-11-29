@@ -776,3 +776,10 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      com a decisão do responsável; recomendado `sem_rotulo_alheio`.
 147. **Estratificação conta a UF `NAO_IDENTIFICADO`** numa linha própria, nos subtipos em que ela
      aparece (o normal no CPF, documento federal). Antes esses itens sumiam da contagem.
+148. **`sem_rotulo_alheio` passa a ser o padrão** (responsável, 2026-11-29). Rodada real no lote de
+     6 imagens com a releitura corrigida (decisão 142) e o novo padrão: 4 aprovados, 2 em
+     revisão, 0 em 422, 16 críticos aprovados, 0 erro escapado e 0 alucinação (iguais à rodada
+     anterior); ancoragem dos críticos 96%; a releitura rodou pela primeira vez com a OpenAI
+     real (1 de 1, R$ 0,0008 por documento). O caso que ela não resolveu (data com o rótulo
+     apagado, VLM e escalada concordando, OCR com o mesmo valor fora da região) está no
+     relatório preliminar e cai na decisão em aberto "duas de três sem o OCR".
