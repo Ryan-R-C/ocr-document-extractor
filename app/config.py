@@ -146,10 +146,12 @@ class Settings(BaseSettings):
     )
     # Semelhança mínima (0 a 1) para reconhecer o rótulo nas palavras do OCR.
     ancoragem_rotulo_similaridade_min: Annotated[float, Field(ge=0, le=1)] = 0.8
-    # Rótulo que o VLM diz ter visto (decisão 146, lacuna L1): aceitar (decisão 75, atual);
+    # Rótulo que o VLM diz ter visto (decisões 146 e 148, lacuna L1): aceitar (decisão 75);
     # sem_rotulo_alheio (descarta quando ele se parece mais com o rótulo de outro campo do
-    # subtipo); so_definicao (só os rótulos da definição do campo).
-    ancoragem_rotulo_visto: Literal["aceitar", "sem_rotulo_alheio", "so_definicao"] = "aceitar"
+    # subtipo; padrão); so_definicao (só os rótulos da definição do campo).
+    ancoragem_rotulo_visto: Literal["aceitar", "sem_rotulo_alheio", "so_definicao"] = (
+        "sem_rotulo_alheio"
+    )
     # Diferença de um único caractere só conta como ancoragem PARCIAL a partir deste tamanho.
     ancoragem_parcial_tamanho_min: PositiveInt = 8
     # Quantas palavras do OCR um valor pode ocupar.
