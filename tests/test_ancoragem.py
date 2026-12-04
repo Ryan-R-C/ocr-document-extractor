@@ -434,3 +434,60 @@ def test_valor_acima_da_linha_do_rotulo_so_onde_configurado() -> None:
     # Na região padrão (sem "acima"), o mesmo valor fica fora da região.
     r = anc.ancorar_campo(D_NUMERO_CTPS, lido("58316", rotulo="Número"), leitura, PARAM)
     assert r.status is StatusAncoragem.PARCIAL
+
+
+# --- Lacuna L1: rótulo de outro campo declarado pelo VLM (decisão 146) ---------------------------
+
+D_NOME_CNH = _defn(Subtipo.CNH, "nome")
+# CNH sintética: rótulo NOME com um nome; rótulo FILIAÇÃO, mais abaixo, com outro.
+CNH_FILIACAO = ocr(
+    ("NOME", 100, 100, 60, 20),
+    ("FULANO", 100, 125, 80, 20),
+    ("DE", 185, 125, 30, 20),
+    ("TAL", 220, 125, 40, 20),
+    ("FILIAÇÃO", 100, 260, 90, 20),
+    ("BELTRANA", 100, 285, 100, 20),
+    ("DA", 205, 285, 30, 20),
+    ("SILVA", 240, 285, 60, 20),
+)
+
+
+def _params(modo: str) -> ParametrosAncoragem:
+    return ParametrosAncoragem.de(Settings(_env_file=None, ancoragem_rotulo_visto=modo), "CNH")
+
+
+def test_l1_aceitar_ancora_o_valor_do_campo_vizinho() -> None:
+    # Comportamento atual (decisão 75): o rótulo declarado pelo VLM vale, e o nome da
+    # filiação ancora no campo `nome`. É a lacuna L1.
+    r = anc.ancorar_campo(
+        D_NOME_CNH, lido("BELTRANA DA SILVA", rotulo="FILIAÇÃO"), CNH_FILIACAO, _params("aceitar")
+    )
+    assert r.status is StatusAncoragem.ANCORADO
+
+
+@pytest.mark.parametrize("modo", ["sem_rotulo_alheio", "so_definicao"])
+def test_l1_rotulo_de_outro_campo_nao_ancora(modo: str) -> None:
+    r = anc.ancorar_campo(
+        D_NOME_CNH, lido("BELTRANA DA SILVA", rotulo="FILIAÇÃO"), CNH_FILIACAO, _params(modo)
+    )
+    assert r.status is not StatusAncoragem.ANCORADO
+    # O valor certo, no rótulo certo, continua ancorando.
+    r = anc.ancorar_campo(
+        D_NOME_CNH, lido("FULANO DE TAL", rotulo="NOME"), CNH_FILIACAO, _params(modo)
+    )
+    assert r.status is StatusAncoragem.ANCORADO
+
+
+def test_l1_rotulo_variante_so_cai_no_modo_estrito() -> None:
+    # Variante de rótulo que não é de outro campo ("NOME CIVIL"): sem_rotulo_alheio aceita,
+    # so_definicao descarta (e usa só os rótulos da definição).
+    assert "NOME CIVIL" in anc.nomes_de_rotulo(
+        D_NOME_CNH, "NOME CIVIL", _params("sem_rotulo_alheio")
+    )
+    assert "NOME CIVIL" not in anc.nomes_de_rotulo(
+        D_NOME_CNH, "NOME CIVIL", _params("so_definicao")
+    )
+    assert "FILIAÇÃO" not in anc.nomes_de_rotulo(
+        D_NOME_CNH, "FILIAÇÃO", _params("sem_rotulo_alheio")
+    )
+    assert "FILIAÇÃO" in anc.nomes_de_rotulo(D_NOME_CNH, "FILIAÇÃO", _params("aceitar"))

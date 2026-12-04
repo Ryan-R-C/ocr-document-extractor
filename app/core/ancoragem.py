@@ -27,10 +27,10 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from enum import StrEnum
 
-from app.api.contrato import StatusLeitura
+from app.api.contrato import StatusLeitura, Subtipo
 from app.config import RegiaoAncoragem, Settings
 from app.providers.interfaces import Caixa, CampoLido, LeituraTexto, Palavra
-from app.schemas.campos import Deducao, DefinicaoCampo, Escrita
+from app.schemas.campos import Deducao, DefinicaoCampo, Escrita, campos_do_subtipo
 from app.schemas.normalizacao import SIGLAS_ORGAO, TipoValor, equivalentes, normalizar
 
 IMPLEMENTADO = True
@@ -72,6 +72,10 @@ class ParametrosAncoragem:
     rotulo_similaridade_min: float
     parcial_tamanho_min: int
     palavras_max: int
+    # Lacuna L1 (decisão 146): o que fazer com o rótulo que o VLM diz ter visto.
+    rotulo_visto: str = "aceitar"
+    # Rótulos de cada campo do subtipo, para reconhecer o rótulo de outro campo.
+    rotulos_do_subtipo: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @classmethod
     def de(cls, settings: Settings, subtipo: str) -> ParametrosAncoragem:
@@ -86,7 +90,54 @@ class ParametrosAncoragem:
             rotulo_similaridade_min=settings.ancoragem_rotulo_similaridade_min,
             parcial_tamanho_min=settings.ancoragem_parcial_tamanho_min,
             palavras_max=settings.ancoragem_palavras_max,
+            rotulo_visto=settings.ancoragem_rotulo_visto,
+            rotulos_do_subtipo=_rotulos_do_subtipo(subtipo),
         )
+
+
+def _rotulos_do_subtipo(subtipo: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    try:
+        campos = campos_do_subtipo(Subtipo(subtipo))
+    except ValueError:
+        return ()
+    return tuple((d.nome, d.rotulos) for d in campos)
+
+
+def _parecido(a: str, b: str) -> float:
+    ka, kb = chave(a), chave(b)
+    if not ka or not kb:
+        return 0.0
+    return 1.0 if ka == kb else SequenceMatcher(None, ka, kb).ratio()
+
+
+def nomes_de_rotulo(
+    definicao: DefinicaoCampo, rotulo_visto: str, parametros: ParametrosAncoragem
+) -> list[str]:
+    """Rótulos que valem para achar o campo no OCR: os da definição e, conforme
+    `ANCORAGEM_ROTULO_VISTO`, o que o VLM diz ter visto. Lacuna L1: o VLM pode declarar o
+    rótulo de um campo vizinho (por exemplo, "FILIAÇÃO" no campo `nome`) e ancorar ali o
+    valor errado."""
+    proprios = [r for r in definicao.rotulos if r.strip()]
+    visto = rotulo_visto.strip()
+    if not visto or parametros.rotulo_visto == "aceitar":
+        return [visto, *proprios] if visto else proprios
+    minimo = parametros.rotulo_similaridade_min
+    melhor_proprio = max((_parecido(visto, r) for r in proprios), default=0.0)
+    if parametros.rotulo_visto == "so_definicao":
+        return [visto, *proprios] if melhor_proprio >= minimo else proprios
+    melhor_alheio = max(
+        (
+            _parecido(visto, r)
+            for nome, rotulos in parametros.rotulos_do_subtipo
+            if nome != definicao.nome
+            for r in rotulos
+            if r not in proprios
+        ),
+        default=0.0,
+    )
+    if melhor_alheio >= minimo and melhor_alheio > melhor_proprio:
+        return proprios
+    return [visto, *proprios]
 
 
 # --- Texto --------------------------------------------------------------------------------------
@@ -444,7 +495,7 @@ def ancorar_campo(
 
     if candidatos is None:
         candidatos = trechos(leitura_texto.palavras, parametros.palavras_max)
-    nomes_rotulo = [r for r in (lido.rotulo_visto, *definicao.rotulos) if r.strip()]
+    nomes_rotulo = nomes_de_rotulo(definicao, lido.rotulo_visto, parametros)
     rotulos = encontrar_rotulos(
         [*candidatos, *empilhados(candidatos)], nomes_rotulo, parametros.rotulo_similaridade_min
     )

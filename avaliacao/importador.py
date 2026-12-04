@@ -40,6 +40,8 @@ def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarit
     if faltando:
         raise ValueError(f"colunas obrigatórias ausentes: {faltando}")
     for numero, linha in enumerate(leitor, start=2):
+        if not (linha.get("arquivo") or "").strip():
+            continue  # linha em branco (o Excel costuma deixar algumas no fim)
         try:
             caminho = dir_imagens / linha["arquivo"]
             if not caminho.is_file():

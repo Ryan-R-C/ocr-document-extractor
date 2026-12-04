@@ -760,3 +760,37 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      ordem dos testes). O ruído passa a vir de `numpy.random.default_rng((semente, índice))`; o
      teste do exemplo volta a comparar o sha256. A estimativa de custo e o campo apagado
      passam a usar a mesma função de campos apagáveis (sem os deduzidos, decisão 139).
+
+## 2026-11-29 · Lacuna L1 e estratificação
+
+146. **Lacuna L1 (rótulo de outro campo) fechável por configuração, ainda desligada.** A
+     ancoragem aceita o `rotulo_visto` do VLM (decisão 75); o VLM pode declarar o rótulo de um
+     campo vizinho ("FILIAÇÃO" no `nome`) e ancorar ali o valor errado, aprovando-o em campo
+     crítico sem regra. Nova configuração `ANCORAGEM_ROTULO_VISTO`: `aceitar` (padrão, o
+     comportamento atual), `sem_rotulo_alheio` (descarta o rótulo visto quando ele se parece
+     mais com o rótulo de outro campo do subtipo; mantém as variantes legítimas) e
+     `so_definicao` (só os rótulos da definição). Vale na ancoragem e na localização, e entra
+     em `versao_pipeline` (`ancoragem:<versão>/<modo>`). Os campos deduzidos (decisão 135) não
+     dependem de rótulo. Medido no sintético (partição de ajuste): os três modos dão o mesmo
+     resultado (20 aprovados, 0 erro escapado, ancoragem dos críticos 97,5%). O padrão só muda
+     com a decisão do responsável; recomendado `sem_rotulo_alheio`.
+147. **Estratificação conta a UF `NAO_IDENTIFICADO`** numa linha própria, nos subtipos em que ela
+     aparece (o normal no CPF, documento federal). Antes esses itens sumiam da contagem.
+148. **`sem_rotulo_alheio` passa a ser o padrão** (responsável, 2026-11-29). Rodada real no lote de
+     6 imagens com a releitura corrigida (decisão 142) e o novo padrão: 4 aprovados, 2 em
+     revisão, 0 em 422, 16 críticos aprovados, 0 erro escapado e 0 alucinação (iguais à rodada
+     anterior); ancoragem dos críticos 96%; a releitura rodou pela primeira vez com a OpenAI
+     real (1 de 1, R$ 0,0008 por documento). O caso que ela não resolveu (data com o rótulo
+     apagado, VLM e escalada concordando, OCR com o mesmo valor fora da região) está no
+     relatório preliminar e cai na decisão em aberto "duas de três sem o OCR".
+
+## 2026-11-29 · Modelo do gabarito para preencher
+
+149. **Um CSV em branco por subtipo, gerado da definição dos campos** (`uv run gabarito modelo`,
+     versionado em `docs/modelo-gabarito/`, com as instruções de preenchimento e `campos.md`).
+     Cada modelo tem só as colunas do subtipo, separador `;` e UTF-8 com BOM, para abrir direto
+     no Excel em português; um teste falha se os modelos versionados divergirem da definição.
+     O `importar-csv` aceita vários CSVs ou uma pasta, aponta a mesma imagem em dois CSVs e
+     ignora linhas em branco. Descartados: um CSV único com as 40 colunas de todos os
+     subtipos (fácil errar a coluna) e planilha .xlsx (dependência nova e conversão para o
+     importador).
