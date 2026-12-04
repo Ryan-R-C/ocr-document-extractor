@@ -5,7 +5,8 @@ avaliar --config <arquivo.toml> --particao <ajuste|holdout> [--modo padrao|batch
         [--gabarito manifesto.jsonl]
 
 gabarito sintetico    --saida DIR [--quantidade N] [--semente S]
-gabarito importar-csv --csv ARQ --imagens DIR --saida MANIFESTO
+gabarito modelo       --saida DIR   (modelos em branco, um CSV por subtipo)
+gabarito importar-csv --csv ARQ|DIR [--csv …] --imagens DIR --saida MANIFESTO
 gabarito particionar  --manifesto ARQ [--fracao 0.2]
 gabarito validar      --manifesto ARQ
 gabarito estratificar --manifesto ARQ --saida DIR [--minimo 5]
@@ -129,8 +130,17 @@ def main_gabarito(argv: list[str] | None = None) -> int:
     p.add_argument("--quantidade", type=int, default=48)
     p.add_argument("--semente", type=int, default=7)
 
+    p = sub.add_parser("modelo", help="modelos em branco do gabarito, um CSV por subtipo")
+    p.add_argument("--saida", type=Path, required=True)
+
     p = sub.add_parser("importar-csv", help="converte CSV em manifesto (não altera os originais)")
-    p.add_argument("--csv", type=Path, required=True)
+    p.add_argument(
+        "--csv",
+        type=Path,
+        action="append",
+        required=True,
+        help="CSV ou pasta com CSVs; repita para vários (um por subtipo, por exemplo)",
+    )
     p.add_argument("--imagens", type=Path, required=True)
     p.add_argument("--saida", type=Path, required=True)
 
@@ -161,11 +171,35 @@ def main_gabarito(argv: list[str] | None = None) -> int:
     if args.comando == "sintetico":
         itens = sintetico.gerar(args.saida, args.quantidade, args.semente)
         print(f"{len(itens)} itens em {args.saida / 'manifesto.jsonl'}")
+    elif args.comando == "modelo":
+        from avaliacao.modelo_gabarito import gerar as gerar_modelo
+
+        for caminho in gerar_modelo(args.saida):
+            print(caminho)
     elif args.comando == "importar-csv":
-        if args.saida.resolve() == args.csv.resolve():
+        arquivos_csv = sorted(
+            {
+                c
+                for entrada in args.csv
+                for c in (sorted(entrada.glob("*.csv")) if entrada.is_dir() else [entrada])
+            }
+        )
+        if any(args.saida.resolve() == c.resolve() for c in arquivos_csv):
             print("erro: a saída não pode sobrescrever o CSV original", file=sys.stderr)
             return 2
-        itens, problemas = importar_csv(args.csv, args.imagens)
+        itens, problemas = [], []
+        vistos: dict[str, str] = {}
+        for caminho_csv in arquivos_csv:
+            novos, problemas_csv = importar_csv(caminho_csv, args.imagens)
+            problemas += [f"{caminho_csv.name}: {p}" for p in problemas_csv]
+            for item in novos:
+                if item.arquivo in vistos:
+                    problemas.append(
+                        f"{caminho_csv.name}: {item.arquivo} já está em {vistos[item.arquivo]}"
+                    )
+                    continue
+                vistos[item.arquivo] = caminho_csv.name
+                itens.append(item)
         escrever_manifesto(args.saida, itens)
         print(f"{len(itens)} itens importados; {len(problemas)} problemas")
         for problema in problemas:

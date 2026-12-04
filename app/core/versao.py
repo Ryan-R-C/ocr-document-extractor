@@ -51,7 +51,7 @@ def versao_pipeline(
         f"ocr:{provider_texto or settings.leitor_texto_provider}",
         f"prompt:{hash_prompts()}",
         f"schemas:{VERSAO_SCHEMAS}",
-        f"ancoragem:{ancoragem.VERSAO_ANCORAGEM}",
+        f"ancoragem:{ancoragem.VERSAO_ANCORAGEM}/{settings.ancoragem_rotulo_visto}",
         f"regras:{VERSAO_REGRAS}",
     ]
     return "+".join(partes)
