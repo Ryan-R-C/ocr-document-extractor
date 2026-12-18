@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Início de sessão: mostra o estado do projeto e o git. Fica curto de propósito.
+cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
+echo "== Estado (docs/ESTADO.md) =="
+head -c 3000 docs/ESTADO.md 2>/dev/null | sed '/^$/d; s/^/  /'
+echo
+echo "== Git =="
+echo "  branch: $(git branch --show-current 2>/dev/null)"
+git log --oneline -5 2>/dev/null | sed 's/^/  /'
+git status --short 2>/dev/null | head -20 | sed 's/^/  /'
+exit 0
