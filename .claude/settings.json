@@ -3,8 +3,9 @@
   "permissions": {
     "deny": [
       "Read(.env)",
-      "Read(.env.*)",
-      "Read(!.env.example)"
+      "Read(.env.local)",
+      "Read(.env.*.local)",
+      "Read(.env.production)"
     ]
   },
   "hooks": {
