@@ -2,10 +2,11 @@
 
 Serviço HTTP que recebe a imagem (base64) de um documento admissional com o tipo declarado, identifica o subtipo, extrai os campos e valida cada valor dentro do próprio documento, devolvendo campos e status.
 
-- Plano completo, fonte da verdade dos requisitos: `docs/plano.pdf`
+- Plano completo, fonte da verdade dos requisitos: `docs/plano.md`
 - Prompt de cada fase: `docs/prompts-por-fase.md`
 - Decisões tomadas durante o desenvolvimento: `docs/decisoes.md`
 - Relatórios de fase e de portão: `docs/relatorios/`
+- Estado de hoje (fase, portões, bloqueios e próximo passo): `docs/ESTADO.md`, até 30 linhas. Leia antes de qualquer tarefa.
 
 **O que guia todas as decisões:** nos campos críticos, quase zerar o erro que escapa, mesmo que isso mande mais casos para revisão. Um valor inventado e aprovado é o pior resultado possível; um caso a mais em revisão é aceitável.
 
@@ -91,6 +92,9 @@ Adotado (ver `docs/decisoes.md`): Python 3.12, uv, pydantic-settings, SQLAlchemy
 - Requisito ambíguo ou ausente no plano: pergunte. Toda decisão tomada vai para `docs/decisoes.md` (data, decisão, motivo, alternativa descartada).
 - Commits pequenos, uma entrega por commit, com testes, lint e tipos passando.
 - Ao fim de cada fase: `docs/relatorios/fase-N.md` com o que foi entregue, métricas do portão, desvios do plano e pendências. Depois pare.
+- Quando o estado mudar (fase entregue, portão aprovado ou não, bloqueio novo), atualize `docs/ESTADO.md` no mesmo commit.
+- Nunca grave dado pessoal real em arquivo versionado: nem em testes, nem em relatórios, nem em `docs/`. Documentos reais e o gabarito real ficam fora do git, em `gabarito/`; nos relatórios, só ids.
+- O CI (`.github/workflows/ci.yml`) roda `make lint` e `make test`; não faça commit com ele vermelho.
 
 ## Comandos
 
