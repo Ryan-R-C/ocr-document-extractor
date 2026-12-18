@@ -113,6 +113,7 @@ Atualize esta seção à medida que os comandos existirem.
 - `uv run medir-ocr --imagens <dir> [--limite N]`: tempo e memória do PaddleOCR por imagem (rodar no container)
 - `uv run revisao exportar|importar`: casos em revisão para conferência humana e de volta ao gabarito (ver `docs/gabarito.md`)
 - `uv run tabelas municipios [--arquivo]` / `uv run tabelas cbo --arquivo`: atualiza as tabelas das regras (`app/regras/tabelas/fontes.toml`)
+- `uv run chave-api gerar --sistema NOME`: chave de API de um sistema que chama o serviço (header `X-API-Key`); mostra a chave uma única vez e a entrada com o hash para `API_CHAVES`. O `make setup` roda `uv run chave-api local`, que cria a chave do sistema `local` em `.chave-api-local` (fora do git) se o `.env` não tiver nenhuma
 
 ## Decisões em aberto — não decidir sozinho
 

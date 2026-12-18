@@ -14,10 +14,15 @@ from app.armazenamento.modelos import CasoRevisao, ChamadaProvider, Processament
 from app.providers.interfaces import MetricasChamada
 
 
-def chave_cache(sha256_imagem: str, tipo_documento: str, versao_pipeline: str) -> str:
-    return hashlib.sha256(
-        f"{sha256_imagem}|{tipo_documento}|{versao_pipeline}".encode()
-    ).hexdigest()
+def chave_cache(
+    sha256_imagem: str, tipo_documento: str, versao_pipeline: str, sistema: str | None = None
+) -> str:
+    """Escopada por sistema: um sistema nunca reaproveita o resultado de outro. Sem sistema
+    (autenticação desligada), a chave é a de antes."""
+    partes = [sha256_imagem, tipo_documento, versao_pipeline]
+    if sistema is not None:
+        partes.append(sistema)
+    return hashlib.sha256("|".join(partes).encode()).hexdigest()
 
 
 class Repositorio:

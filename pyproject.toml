@@ -34,6 +34,7 @@ medir-ocr = "avaliacao.medir_ocr:main"
 revisao = "avaliacao.revisao:main"
 trabalhador = "app.trabalhador:main"
 tabelas = "app.regras.tabelas.atualizar:main"
+chave-api = "app.chave_api:main"
 
 [project.optional-dependencies]
 ocr = [

@@ -62,6 +62,7 @@
       "CodigoErro": {
         "enum": [
           "REQUISICAO_INVALIDA",
+          "NAO_AUTENTICADO",
           "NAO_ENCONTRADO",
           "ARQUIVO_GRANDE_DEMAIS",
           "DOCUMENTO_NAO_PROCESSAVEL",
@@ -129,6 +130,8 @@
           "TIPO_DESCONHECIDO",
           "FORMATO_NAO_SUPORTADO",
           "REQUISICAO_MALFORMADA",
+          "CHAVE_API_AUSENTE",
+          "CHAVE_API_INVALIDA",
           "EXTRACAO_NAO_ENCONTRADA",
           "MODO_SINCRONO_DESLIGADO",
           "ARQUIVO_GRANDE_DEMAIS",
@@ -530,6 +533,14 @@
         "title": "UF",
         "type": "string"
       }
+    },
+    "securitySchemes": {
+      "ChaveApi": {
+        "description": "Chave de API do sistema que chama o serviço (uma por sistema). Sem ela, ou com chave inválida, a resposta é 401 antes de o corpo ser lido.",
+        "in": "header",
+        "name": "X-API-Key",
+        "type": "apiKey"
+      }
     }
   },
   "info": {
@@ -602,6 +613,34 @@
             },
             "description": "Requisição malformada"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "acao_sugerida": "CORRIGIR_REQUISICAO",
+                  "erro": "NAO_AUTENTICADO",
+                  "id_processamento": "9b1c...",
+                  "motivos": [
+                    {
+                      "codigo": "CHAVE_API_AUSENTE"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RespostaErro"
+                }
+              }
+            },
+            "description": "Sem chave de API (`CHAVE_API_AUSENTE`) ou com chave inválida (`CHAVE_API_INVALIDA`), antes de o corpo ser lido ou validado",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Esquema de autenticação esperado",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -663,6 +702,11 @@
             "description": "Provider estourou o tempo após nova tentativa e fallback"
           }
         },
+        "security": [
+          {
+            "ChaveApi": []
+          }
+        ],
         "summary": "Extrai e valida os campos de uma imagem de documento (síncrono)"
       }
     },
@@ -701,6 +745,34 @@
             },
             "description": "Requisição malformada"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "acao_sugerida": "CORRIGIR_REQUISICAO",
+                  "erro": "NAO_AUTENTICADO",
+                  "id_processamento": "9b1c...",
+                  "motivos": [
+                    {
+                      "codigo": "CHAVE_API_AUSENTE"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RespostaErro"
+                }
+              }
+            },
+            "description": "Sem chave de API (`CHAVE_API_AUSENTE`) ou com chave inválida (`CHAVE_API_INVALIDA`), antes de o corpo ser lido ou validado",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Esquema de autenticação esperado",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -722,12 +794,17 @@
             "description": "Erro interno"
           }
         },
+        "security": [
+          {
+            "ChaveApi": []
+          }
+        ],
         "summary": "Põe a extração na fila e responde 202 na hora"
       }
     },
     "/v1/extracoes/{id_processamento}": {
       "get": {
-        "description": "Concluída, devolve o mesmo corpo e o mesmo código HTTP do modo síncrono.",
+        "description": "Concluída, devolve o mesmo corpo e o mesmo código HTTP do modo síncrono. Só o sistema que criou a extração a enxerga; para os outros, 404 como id desconhecido.",
         "operationId": "consultar_v1_extracoes__id_processamento__get",
         "parameters": [
           {
@@ -761,6 +838,34 @@
             },
             "description": "Ainda na fila ou em processamento"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "acao_sugerida": "CORRIGIR_REQUISICAO",
+                  "erro": "NAO_AUTENTICADO",
+                  "id_processamento": "9b1c...",
+                  "motivos": [
+                    {
+                      "codigo": "CHAVE_API_AUSENTE"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RespostaErro"
+                }
+              }
+            },
+            "description": "Sem chave de API (`CHAVE_API_AUSENTE`) ou com chave inválida (`CHAVE_API_INVALIDA`), antes de o corpo ser lido ou validado",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Esquema de autenticação esperado",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -769,7 +874,7 @@
                 }
               }
             },
-            "description": "Id desconhecido ou resultado expirado (TTL)"
+            "description": "Id desconhecido, de outro sistema ou resultado expirado (TTL)"
           },
           "422": {
             "content": {
@@ -812,6 +917,11 @@
             "description": "Provider estourou o tempo após nova tentativa e fallback"
           }
         },
+        "security": [
+          {
+            "ChaveApi": []
+          }
+        ],
         "summary": "Consulta uma extração assíncrona"
       }
     }

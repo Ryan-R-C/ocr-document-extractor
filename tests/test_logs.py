@@ -8,7 +8,14 @@ import logging
 import pytest
 
 from app.logs import configurar_logs, mascarar_texto, obter_logger
-from tests.conftest import NOME_SINTETICO, b64, cpf_sintetico, gravacao_cpf, imagem_png
+from tests.conftest import (
+    CABECALHO_TESTE,
+    NOME_SINTETICO,
+    b64,
+    cpf_sintetico,
+    gravacao_cpf,
+    imagem_png,
+)
 
 CPF = cpf_sintetico(42)
 CPF_DIGITOS = CPF.replace(".", "").replace("-", "")
@@ -91,7 +98,7 @@ def test_requisicao_completa_nao_vaza(settings, servico, gravar) -> None:
     app = criar_app(settings=settings.model_copy(update={"log_level": "DEBUG"}), servico=servico)
     buffer = io.StringIO()
     configurar_logs("DEBUG", json=True, stream=buffer)
-    cliente = TestClient(app, raise_server_exceptions=False)
+    cliente = TestClient(app, raise_server_exceptions=False, headers=CABECALHO_TESTE)
 
     conteudo = imagem_png(77)
     gravar(conteudo, gravacao_cpf(CPF, NOME_SINTETICO))

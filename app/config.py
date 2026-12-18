@@ -17,6 +17,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DURACAO = re.compile(r"^(?P<n>\d+)(?P<u>[mhd])$")
 _UNIDADES = {"m": "minutes", "h": "hours", "d": "days"}
+# Nome do sistema que chama a API (API_CHAVES): vai para o banco, o log e a auditoria.
+NOME_SISTEMA = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 
 def interpretar_duracao(valor: str | None) -> timedelta | None:
@@ -92,6 +95,9 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        # Erro de configuração não ecoa o valor recebido: há segredos aqui (API_CHAVES,
+        # OPENAI_API_KEY, S3_SECRET_ACCESS_KEY) e a mensagem vai para o log ao subir.
+        hide_input_in_errors=True,
     )
 
     # --- Providers -------------------------------------------------------------------------
@@ -195,6 +201,12 @@ class Settings(BaseSettings):
     consulta_retry_after_s: PositiveInt = 2
 
     # --- API -------------------------------------------------------------------------------
+    # Chave de API por sistema que chama o serviço, no header X-API-Key: protege tudo menos
+    # o /health e a documentação. Desligada, ninguém se identifica (só desenvolvimento).
+    api_autenticacao: bool = True
+    # {"<sistema>": "<sha256 hex da chave>"}: só o hash, nunca a chave
+    # (`uv run chave-api gerar`). Vazio com a autenticação ligada: tudo protegido dá 401.
+    api_chaves: dict[str, SecretStr] = Field(default_factory=dict)
     http_status_falha_extracao: Literal[400, 422] = 422
     arquivo_max_bytes: PositiveInt = 10 * 1024 * 1024
     imagem_pixels_max: PositiveInt = 50_000_000
@@ -277,6 +289,33 @@ class Settings(BaseSettings):
         texto = str(valor)
         interpretar_duracao(texto)  # valida
         return None if texto.strip().lower() in {"", "null", "none"} else texto.strip().lower()
+
+    @field_validator("api_chaves")
+    @classmethod
+    def _chaves_api(cls, valor: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        # As mensagens citam a posição da entrada, nunca o nome ou o valor: um hash (ou uma
+        # chave colada por engano) não pode parar no log de erro ao subir.
+        normalizado: dict[str, SecretStr] = {}
+        for posicao, (sistema, hash_chave) in enumerate(valor.items(), start=1):
+            if not NOME_SISTEMA.match(sistema):
+                raise ValueError(
+                    f"API_CHAVES: o nome do sistema na entrada {posicao} precisa ter de 1 a 64 "
+                    "caracteres entre letras, dígitos, '.', '_' e '-'"
+                )
+            texto = hash_chave.get_secret_value().strip().lower()
+            if not _SHA256_HEX.match(texto):
+                raise ValueError(
+                    f"API_CHAVES: o valor da entrada {posicao} não é um sha256 em hex "
+                    "(64 caracteres); use o hash gerado por `uv run chave-api gerar`, nunca a "
+                    "chave"
+                )
+            if any(texto == h.get_secret_value() for h in normalizado.values()):
+                raise ValueError(
+                    f"API_CHAVES: a entrada {posicao} repete o hash de outro sistema; "
+                    "cada sistema tem a sua chave"
+                )
+            normalizado[sistema] = SecretStr(texto)
+        return normalizado
 
     @field_validator("http_status_falha_extracao", mode="before")
     @classmethod
