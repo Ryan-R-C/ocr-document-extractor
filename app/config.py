@@ -175,7 +175,8 @@ class Settings(BaseSettings):
 
     # --- Retenção --------------------------------------------------------------------------
     artefatos_ttl: Literal["8h", "16h"] | None = "8h"
-    casos_revisao_ttl: str | None = None
+    # Casos em revisão: 30 dias (decisão 151); acesso só de quem revisa (prefixo próprio).
+    casos_revisao_ttl: str | None = "30d"
     limpeza_intervalo_s: PositiveInt = 300
 
     # --- Modo assíncrono (fila no Postgres + trabalhador) ------------------------------------

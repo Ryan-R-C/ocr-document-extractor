@@ -44,7 +44,7 @@ não travar a fase, mas precisa do seu aval.
     vale para o arquivo decodificado (`ARQUIVO_MAX_BYTES`, padrão 10 MB) e é conferido antes
     de decodificar, pelo `Content-Length` e pelo tamanho do texto. Resolução acima de
     `IMAGEM_PIXELS_MAX` também dá 413, com `detalhe: "resolução"`.
-11. **[confirmar] PDF:** só a primeira página nesta fase. O número de páginas vai para o
+11. **PDF:** só a primeira página nesta fase (confirmado na decisão 155). O número de páginas vai para o
     pacote de auditoria.
 
 ### Decisão do documento
@@ -794,3 +794,42 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      ignora linhas em branco. Descartados: um CSV único com as 40 colunas de todos os
      subtipos (fácil errar a coluna) e planilha .xlsx (dependência nova e conversão para o
      importador).
+
+## 2026-12-18 · Respostas do responsável às decisões em aberto
+
+Respostas à lista de 2026-12-04, aprovadas pelo responsável.
+
+150. **Falha de extração responde 422**, padrão de `HTTP_STATUS_FALHA_EXTRACAO` (o 400 continua
+     possível por configuração).
+151. **Retenção:** `ARTEFATOS_TTL=8h`. Casos em revisão com prazo de 30 dias
+     (`CASOS_REVISAO_TTL=30d`, novo padrão; antes, sem expiração) e acesso só para quem revisa.
+     Os casos já ficam à parte: prefixo próprio no armazenamento de objetos (`revisao/<id_caso>/`,
+     cópia do pacote de auditoria) e tabela própria (`casos_revisao`). A API não expõe casos em
+     revisão; o acesso é por `uv run revisao exportar|importar`, com as credenciais do banco e
+     do S3. Restringir esse prefixo e essa tabela ao papel de revisor é configuração de
+     infraestrutura (política do bucket e permissões do banco), a fazer no ambiente de
+     produção.
+152. **Escopo:** CRNM, DPRNM e comprovante de endereço ficam fora até o Portão 2+3 passar
+     (continuam recusados como hoje). O comprovante de situação cadastral conta como CPF, no
+     subtipo `CPF_COMPROVANTE`, que já existe.
+153. **Nomes do contrato:** ficam os nomes em português do plano até o dono do sistema de
+     destino mandar a lista. O envelope `DocInfo`, com chaves em inglês, do relatório do
+     fornecedor anterior não é adotado.
+154. **Autenticação da API:** uma chave de API para cada sistema que chama o serviço. Desenho e
+     implementação nas decisões seguintes.
+155. **PDF da CTPS com várias páginas:** só a primeira página por enquanto (confirma a decisão 11).
+156. **Contratos manuscritos da CTPS física são informativos** (como já estão na definição dos
+     campos). Resolve o conflito entre a tabela de campos e a seção "Nunca fazer" do plano.
+157. **CBO:** o arquivo é baixado à mão do site do MTE (captcha) e importado com
+     `uv run tabelas cbo --arquivo`.
+158. **Portão 1:** fica registrado que seguir para as Fases 2 e 3 com o Portão 1 "não atingido"
+     (`docs/relatorios/fase-1.md`) foi aceito. O baseline da Fase 1 roda no gabarito real antes
+     da rodada do Portão 2+3.
+
+Continuam esperando o gabarito com volume: quantidade mínima por subtipo e UF, "duas de três
+sem o OCR" (segue em revisão), modelo inicial, PaddleOCR ou serviço em nuvem, calibração das
+sinalizações de captura e providers da Fase 4.
+
+Dados reais que entraram no histórico da `main` antes da troca por valores fictícios: nenhuma
+ação autorizada (sem reescrever histórico, sem mudar a visibilidade do repositório, sem force
+push).
