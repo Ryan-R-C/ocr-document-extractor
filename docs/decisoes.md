@@ -833,3 +833,27 @@ sinalizações de captura e providers da Fase 4.
 Dados reais que entraram no histórico da `main` antes da troca por valores fictícios: nenhuma
 ação autorizada (sem reescrever histórico, sem mudar a visibilidade do repositório, sem force
 push).
+
+### Autenticação por chave de API (implementação da decisão 154)
+
+159. **Chave no header `X-API-Key`, checada num middleware ASGI puro, o mais externo.** Ele não
+     lê o corpo: sem chave ou com chave inválida, a resposta é 401 antes do 413 e da validação.
+     Fecha por padrão: só `/health` e a documentação (`/openapi.json`, `/docs`, `/redoc`) ficam
+     abertos, e rota nova nasce protegida. O 401 segue o contrato de erro (`NAO_AUTENTICADO`,
+     motivos `CHAVE_API_AUSENTE` e `CHAVE_API_INVALIDA`, ação `CORRIGIR_REQUISICAO`, header
+     `WWW-Authenticate`); o OpenAPI declara o esquema `apiKey`. Header repetido é recusado.
+     Descartados: dependência do FastAPI (roda depois do parse do corpo) e proteger só `/v1`.
+160. **Só o hash da chave fica na configuração.** `API_CHAVES` é `{"<sistema>": "<sha256>"}`,
+     comparado com `hmac.compare_digest`; os valores são `SecretStr`, e erros de configuração
+     não mostram o valor recebido (efeito para todas as configurações). Hash fora do formato ou
+     repetido entre sistemas é recusado. `API_AUTENTICACAO=true` por padrão; ligada e sem chave,
+     tudo fica 401, com aviso no log ao subir. `uv run chave-api gerar --sistema NOME` gera a
+     chave (mostrada uma única vez) e a entrada com o hash; `make setup` cria uma chave
+     `local` em `.chave-api-local` (fora do git) para o `make up`.
+161. **Cada sistema só vê o que criou.** Processamento e tarefa guardam o `sistema` (migração
+     0003, coluna anulável). O `GET /v1/extracoes/{id}` de outro sistema recebe o mesmo 404 de um
+     id desconhecido. O cache por hash da imagem é escopado por sistema (o sistema entra na
+     chave do cache, e o dono é conferido de novo). Registro sem sistema (antigo, ou criado com
+     a autenticação desligada) só casa com sistema nulo: fica invisível para sistemas
+     autenticados até expirar pelo TTL. O `sistema` (nunca a chave) entra no `auditoria.json` e
+     nos logs; recusas geram `autenticacao_recusada` só com motivo e id.
