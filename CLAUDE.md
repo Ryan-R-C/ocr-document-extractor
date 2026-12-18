@@ -138,3 +138,14 @@ Levantadas na preparação do repositório:
 - PDF com várias páginas (CTPS): quais páginas processar e como juntar os campos.
 - Autenticação da API: o plano não define.
 - ~~PyMuPDF é AGPL~~: resolvido na Fase 0 com pypdfium2.
+
+## Trama (plugin trama-agent)
+
+Este repositório adotou a Trama em modo `ADOPTION` (`.trama/config.toml`). Com o plugin `trama-agent`, a skill de entrada `using-trama` entra no início de cada sessão, lê o estado e chama a skill da etapa.
+
+- **Instalar:** ao confiar na pasta, o Claude Code oferece o plugin declarado em `.claude/settings.json`. À mão: `/plugin marketplace add Ryan-R-C/trama` e `/plugin install trama-agent@trama`. As skills chamam `uv run trama`, então o CLI precisa estar no PATH: `uv tool install "git+https://github.com/Ryan-R-C/trama#subdirectory=tools/trama"`. Só funciona depois do merge dos PRs #29 e #30 do trama.
+- **Portões:** só o dono digita `/trama-agent:approve spec docs/spec/02-rules.md` e `/trama-agent:approve plan <plano>`. Nenhuma sessão roda `trama approve` nem edita `.trama/approvals/`.
+- **Fontes:** regras em `CLAUDE.md`, `docs/decisoes.md`, `docs/plano.md`, indexadas com hash em `docs/spec/02-rules.md`. Plano: `docs/plano.md` (fases e portões), com o estado em `docs/ESTADO.md`. Mudou uma regra? Atualize o hash no mesmo commit; isso reabre o portão da spec.
+- **Plano:** quando a Trama chamar `trama-agent:plan`, converta só o próximo pedaço do plano do projeto em tarefas de `docs/plans/`. Não replaneje o projeto.
+- **Implementar:** a seção "Como trabalhar" do `CLAUDE.md`: uma tarefa por branch, teste primeiro, PR sem merge. Nenhuma fase começa antes do portão anterior aprovado. Não use `trama-agent:implement`, que gera esqueletos em Python no formato do scaffold da Trama.
+- **Revisar:** `make lint` e `make test`; decisão em aberto para o trabalho e vira pergunta; depois, `trama-agent:review <ID>` grava `docs/reviews/<ID>.md`.

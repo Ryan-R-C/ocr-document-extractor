@@ -1,0 +1,16 @@
+[trama]
+version = "0.1.0-dev.0"
+mode = "ADOPTION"
+docs_language = "pt-BR"
+
+[app]
+path = "."
+check_command = "make lint && make test"
+code_paths = ["app/**", "avaliacao/**", "tests/**"]
+
+[tools]
+enabled = ["claude-code"]
+
+[ci]
+mode = "WARN"
+warn_since = "2026-12-18"
