@@ -8,6 +8,8 @@
       "Read(.env.production)",
       "Bash(uv run trama approve *)",
       "Bash(trama approve *)",
+      "Bash(uv tool run trama approve *)",
+      "Bash(uvx trama approve *)",
       "Edit(/.trama/approvals/**)"
     ]
   },
