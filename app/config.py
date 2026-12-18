@@ -20,6 +20,8 @@ _UNIDADES = {"m": "minutes", "h": "hours", "d": "days"}
 # Nome do sistema que chama a API (API_CHAVES): vai para o banco, o log e a auditoria.
 NOME_SISTEMA = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+# Dois hashes por sistema: a chave nova e a antiga, durante a troca (decisão 162).
+API_HASHES_POR_SISTEMA = 2
 
 
 def interpretar_duracao(valor: str | None) -> timedelta | None:
@@ -207,7 +209,13 @@ class Settings(BaseSettings):
     api_autenticacao: bool = True
     # {"<sistema>": "<sha256 hex da chave>"}: só o hash, nunca a chave
     # (`uv run chave-api gerar`). Vazio com a autenticação ligada: tudo protegido dá 401.
-    api_chaves: dict[str, SecretStr] = Field(default_factory=dict)
+    # Rotação sem queda (decisão 162): até 2 hashes por sistema, como lista
+    # ({"<sistema>": ["<sha256 nova>", "<sha256 antiga>"]}); as duas chaves valem para o
+    # mesmo sistema até a antiga sair da lista.
+    api_chaves: dict[str, tuple[SecretStr, ...]] = Field(default_factory=dict)
+    # Documentação do OpenAPI (/docs, /redoc, /openapi.json): aberta (padrão) ou, com false,
+    # protegida pela chave como as rotas /v1 (recomendado em produção; decisão 163).
+    api_documentacao_aberta: bool = True
     http_status_falha_extracao: Literal[400, 422] = 422
     arquivo_max_bytes: PositiveInt = 10 * 1024 * 1024
     imagem_pixels_max: PositiveInt = 50_000_000
@@ -291,31 +299,54 @@ class Settings(BaseSettings):
         interpretar_duracao(texto)  # valida
         return None if texto.strip().lower() in {"", "null", "none"} else texto.strip().lower()
 
+    @field_validator("api_chaves", mode="before")
+    @classmethod
+    def _chaves_api_em_lista(cls, valor: object) -> object:
+        # Um hash sozinho vira lista de um; a lista (até 2) serve à rotação sem queda.
+        if isinstance(valor, dict):
+            return {
+                sistema: (hashes,) if isinstance(hashes, str | SecretStr) else hashes
+                for sistema, hashes in valor.items()
+            }
+        return valor
+
     @field_validator("api_chaves")
     @classmethod
-    def _chaves_api(cls, valor: dict[str, SecretStr]) -> dict[str, SecretStr]:
+    def _chaves_api(
+        cls, valor: dict[str, tuple[SecretStr, ...]]
+    ) -> dict[str, tuple[SecretStr, ...]]:
         # As mensagens citam a posição da entrada, nunca o nome ou o valor: um hash (ou uma
         # chave colada por engano) não pode parar no log de erro ao subir.
-        normalizado: dict[str, SecretStr] = {}
-        for posicao, (sistema, hash_chave) in enumerate(valor.items(), start=1):
+        normalizado: dict[str, tuple[SecretStr, ...]] = {}
+        vistos: set[str] = set()
+        for posicao, (sistema, hashes) in enumerate(valor.items(), start=1):
             if not NOME_SISTEMA.match(sistema):
                 raise ValueError(
                     f"API_CHAVES: o nome do sistema na entrada {posicao} precisa ter de 1 a 64 "
                     "caracteres entre letras, dígitos, '.', '_' e '-'"
                 )
-            texto = hash_chave.get_secret_value().strip().lower()
-            if not _SHA256_HEX.match(texto):
+            if not 1 <= len(hashes) <= API_HASHES_POR_SISTEMA:
                 raise ValueError(
-                    f"API_CHAVES: o valor da entrada {posicao} não é um sha256 em hex "
-                    "(64 caracteres); use o hash gerado por `uv run chave-api gerar`, nunca a "
-                    "chave"
+                    f"API_CHAVES: a entrada {posicao} precisa ter 1 hash, ou uma lista de até "
+                    f"{API_HASHES_POR_SISTEMA} durante a troca de chave"
                 )
-            if any(texto == h.get_secret_value() for h in normalizado.values()):
-                raise ValueError(
-                    f"API_CHAVES: a entrada {posicao} repete o hash de outro sistema; "
-                    "cada sistema tem a sua chave"
-                )
-            normalizado[sistema] = SecretStr(texto)
+            textos: list[str] = []
+            for indice, hash_chave in enumerate(hashes, start=1):
+                texto = hash_chave.get_secret_value().strip().lower()
+                if not _SHA256_HEX.match(texto):
+                    raise ValueError(
+                        f"API_CHAVES: o hash {indice} da entrada {posicao} não é um sha256 em "
+                        "hex (64 caracteres); use o hash gerado por `uv run chave-api gerar`, "
+                        "nunca a chave"
+                    )
+                if texto in vistos:
+                    raise ValueError(
+                        f"API_CHAVES: o hash {indice} da entrada {posicao} repete outro hash; "
+                        "cada chave pertence a um sistema só"
+                    )
+                vistos.add(texto)
+                textos.append(texto)
+            normalizado[sistema] = tuple(SecretStr(t) for t in textos)
         return normalizado
 
     @field_validator("http_status_falha_extracao", mode="before")

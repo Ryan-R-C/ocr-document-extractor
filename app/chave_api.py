@@ -52,6 +52,11 @@ def gerar(sistema: str) -> int:
     print("Se for o único sistema:")
     print()
     print(f"  {VARIAVEL}={_entrada(sistema, hash_hex)}")
+    print()
+    print("Trocar a chave de um sistema sem queda (decisão 162): ponha o hash novo junto do")
+    print(f'antigo, numa lista ("{sistema}": ["<hash novo>", "<hash antigo>"]), reinicie todas as')
+    print("instâncias, troque a chave no sistema que chama o serviço e depois tire o hash antigo")
+    print("e reinicie de novo. Chave vazada: tire o hash dela e reinicie todas as instâncias.")
     return 0
 
 

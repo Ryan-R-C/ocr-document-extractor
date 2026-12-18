@@ -80,8 +80,8 @@ def dois_sistemas(settings: Settings) -> Settings:
     return settings.model_copy(
         update={
             "api_chaves": {
-                SISTEMA_TESTE: SecretStr(hash_chave(CHAVE_TESTE)),
-                SISTEMA_B: SecretStr(hash_chave(CHAVE_B)),
+                SISTEMA_TESTE: (SecretStr(hash_chave(CHAVE_TESTE)),),
+                SISTEMA_B: (SecretStr(hash_chave(CHAVE_B)),),
             }
         }
     )
@@ -307,7 +307,7 @@ def test_api_chaves_vem_do_ambiente_em_json(monkeypatch) -> None:
     monkeypatch.setenv("API_CHAVES", json.dumps({SISTEMA_B: hash_chave(CHAVE_B)}))
     config = Settings(_env_file=None)
     assert config.api_autenticacao is True
-    assert config.api_chaves[SISTEMA_B].get_secret_value() == hash_chave(CHAVE_B)
+    assert [h.get_secret_value() for h in config.api_chaves[SISTEMA_B]] == [hash_chave(CHAVE_B)]
     assert hash_chave(CHAVE_B) not in repr(config)
     assert hash_chave(CHAVE_B) not in config.model_dump_json()
 
@@ -320,6 +320,12 @@ def test_api_chaves_vem_do_ambiente_em_json(monkeypatch) -> None:
         ({"rh com espaço": hash_chave(CHAVE_TESTE)}, hash_chave(CHAVE_TESTE)),
         ({hash_chave(CHAVE_TESTE) + "x": "rh"}, hash_chave(CHAVE_TESTE)),  # nome e valor trocados
         ({"a": hash_chave(CHAVE_TESTE), "b": hash_chave(CHAVE_TESTE)}, hash_chave(CHAVE_TESTE)),
+        # Rotação: no máximo 2 hashes, nenhum repetido (nem no mesmo sistema), todos válidos.
+        ({"a": [hash_chave("x"), hash_chave("y"), hash_chave("z")]}, hash_chave("z")),
+        ({"a": [hash_chave(CHAVE_TESTE), hash_chave(CHAVE_TESTE)]}, hash_chave(CHAVE_TESTE)),
+        ({"a": [hash_chave("x")], "b": [hash_chave("y"), hash_chave("x")]}, hash_chave("x")),
+        ({"a": [hash_chave("x"), CHAVE_TESTE]}, CHAVE_TESTE),
+        ({"a": []}, "sem-segredo-nesta-entrada"),
     ],
 )
 def test_api_chaves_invalida_nao_ecoa_o_valor(monkeypatch, chaves, segredo) -> None:
@@ -579,8 +585,8 @@ def test_cli_local_cria_a_chave_uma_vez(tmp_path, capsys) -> None:
     assert chave not in saida and hash_chave(chave) not in saida  # só diz onde está
     assert str(arquivo) in saida
     config = Settings(_env_file=env)
-    assert {k: v.get_secret_value() for k, v in config.api_chaves.items()} == {
-        "local": hash_chave(chave)
+    assert {k: [h.get_secret_value() for h in v] for k, v in config.api_chaves.items()} == {
+        "local": [hash_chave(chave)]
     }
     assert env.read_text().count("API_CHAVES=") == 1
 
@@ -603,3 +609,86 @@ def test_cli_local_acrescenta_a_variavel_e_recusa_json_invalido(tmp_path) -> Non
     assert chave_api.main(["local", "--env", str(env), "--arquivo", str(arquivo)]) == 2
     assert env.read_text() == "API_CHAVES=nao-e-json\n"
     assert chave_api.main(["local", "--env", str(tmp_path / "x"), "--arquivo", "y"]) == 2
+
+
+# --- Rotação e revogação (decisão 162) e documentação protegida (decisão 163) ---------------
+
+CHAVE_NOVA = "chave-sintetica-nova-do-sistema-teste-333333333"
+
+
+def _com_chaves(settings: Settings, chaves: dict[str, object]) -> Settings:
+    # Pela validação de verdade (o model_copy a pularia), como ao ler o API_CHAVES do .env.
+    return Settings(
+        _env_file=None, **{**settings.model_dump(exclude={"api_chaves"}), "api_chaves": chaves}
+    )
+
+
+def test_rotacao_duas_chaves_do_mesmo_sistema_veem_a_mesma_extracao(
+    settings, servico, gravar
+) -> None:
+    rotacao = _com_chaves(
+        settings, {SISTEMA_TESTE: [hash_chave(CHAVE_NOVA), hash_chave(CHAVE_TESTE)]}
+    )
+    antiga = montar_cliente(rotacao, servico, chave=CHAVE_TESTE)
+    nova = montar_cliente(rotacao, servico, chave=CHAVE_NOVA)
+    conteudo = imagem_png(531)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico(63)))
+    criada = antiga.post("/v1/extracoes", json=_corpo(conteudo))
+    assert criada.status_code == 200
+    id_proc = criada.json()["id_processamento"]
+    # A chave nova autentica como o mesmo sistema e enxerga a extração criada com a antiga.
+    assert nova.get(f"/v1/extracoes/{id_proc}").json() == criada.json()
+
+    # Fim da rotação: sem o hash antigo, a chave antiga dá 401; a nova continua vendo tudo.
+    depois = _com_chaves(settings, {SISTEMA_TESTE: hash_chave(CHAVE_NOVA)})
+    _assert_401(
+        montar_cliente(depois, servico, chave=CHAVE_TESTE).get(f"/v1/extracoes/{id_proc}"),
+        "CHAVE_API_INVALIDA",
+    )
+    assert (
+        montar_cliente(depois, servico, chave=CHAVE_NOVA).get(f"/v1/extracoes/{id_proc}").json()
+        == criada.json()
+    )
+
+
+def test_identificar_compara_todos_os_hashes() -> None:
+    from app.api.autenticacao import identificar
+
+    chaves = {
+        "a": (SecretStr(hash_chave("ka1")), SecretStr(hash_chave("ka2"))),
+        "b": (SecretStr(hash_chave("kb")),),
+    }
+    assert identificar(b"ka1", chaves) == "a"
+    assert identificar(b"ka2", chaves) == "a"
+    assert identificar(b"kb", chaves) == "b"
+    assert identificar(b"outra", chaves) is None
+
+
+def test_documentacao_pode_exigir_a_chave(settings, servico) -> None:
+    fechada = settings.model_copy(update={"api_documentacao_aberta": False})
+    sem_chave = montar_cliente(fechada, servico, chave=None)
+    for caminho in ("/openapi.json", "/docs", "/redoc"):
+        _assert_401(sem_chave.get(caminho), "CHAVE_API_AUSENTE")
+        assert montar_cliente(fechada, servico).get(caminho).status_code == 200
+    assert sem_chave.get("/health").status_code == 200
+    # Padrão: documentação aberta.
+    assert montar_cliente(settings, servico, chave=None).get("/openapi.json").status_code == 200
+
+
+def test_recusa_registra_a_rota_sem_query(settings, servico) -> None:
+    cliente = montar_cliente(settings, servico, chave=None)  # criar_app reconfigura os logs
+    buffer = io.StringIO()
+    configurar_logs("DEBUG", json=True, stream=buffer)
+    cliente.get("/v1/extracoes/abc?token=segredo")
+    texto = buffer.getvalue()
+    eventos = [json.loads(linha) for linha in texto.splitlines() if linha.strip()]
+    [evento] = [e for e in eventos if e["event"] == "autenticacao_recusada"]
+    assert evento["rota"] == "/v1/extracoes/abc"
+    # O serviço não registra a query (o log do próprio cliente de teste, httpx, não conta).
+    assert all("segredo" not in json.dumps(e) for e in eventos if e.get("logger") != "httpx2")
+
+
+def test_cli_gerar_explica_a_rotacao(capsys) -> None:
+    chave_api.main(["gerar", "--sistema", "erp"])
+    saida = capsys.readouterr().out
+    assert "sem queda" in saida and '"erp": ["<hash novo>", "<hash antigo>"]' in saida

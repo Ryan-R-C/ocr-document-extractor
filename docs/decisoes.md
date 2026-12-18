@@ -830,9 +830,6 @@ Continuam esperando o gabarito com volume: quantidade mínima por subtipo e UF, 
 sem o OCR" (segue em revisão), modelo inicial, PaddleOCR ou serviço em nuvem, calibração das
 sinalizações de captura e providers da Fase 4.
 
-Dados reais que entraram no histórico da `main` antes da troca por valores fictícios: nenhuma
-ação autorizada (sem reescrever histórico, sem mudar a visibilidade do repositório, sem force
-push).
 
 ### Autenticação por chave de API (implementação da decisão 154)
 
@@ -857,3 +854,19 @@ push).
      a autenticação desligada) só casa com sistema nulo: fica invisível para sistemas
      autenticados até expirar pelo TTL. O `sistema` (nunca a chave) entra no `auditoria.json` e
      nos logs; recusas geram `autenticacao_recusada` só com motivo e id.
+162. **Troca de chave sem queda e revogação.** `API_CHAVES` aceita, por sistema, um hash ou uma
+     lista de até 2 (`{"erp": ["<sha256 nova>", "<sha256 antiga>"]}`); as duas chaves autenticam
+     como o mesmo sistema e enxergam as mesmas extrações. A comparação passa por todos os
+     hashes de todos os sistemas, sem parar no primeiro; hash repetido em qualquer lugar é
+     recusado e as mensagens citam só a posição (entrada e hash). Procedimento de troca:
+     (1) `uv run chave-api gerar --sistema NOME`; (2) pôr o hash novo junto do antigo, numa
+     lista, e reiniciar todas as instâncias; (3) o sistema que chama passa a usar a chave nova;
+     (4) tirar o hash antigo e reiniciar de novo. Revogação (chave vazada): tirar o hash dela e
+     reiniciar todas as instâncias. Descartado: um hash por sistema (a troca derrubava o
+     chamador até ele trocar do lado dele; um nome de sistema novo deixaria as extrações já
+     enfileiradas no nome antigo e elas dariam 404).
+163. **Documentação do OpenAPI pode exigir a chave.** `API_DOCUMENTACAO_ABERTA` (padrão `true`):
+     com `false`, `/docs`, `/redoc` e `/openapi.json` passam a exigir a chave como as rotas
+     `/v1`, o que reduz o que um desconhecido descobre da API; recomendado em produção. O
+     `/health` continua sempre aberto. O log `autenticacao_recusada` passa a levar a rota (o
+     caminho, sem a query string), para achar um chamador mal configurado.

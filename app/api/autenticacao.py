@@ -16,7 +16,7 @@ import copy
 import hashlib
 import hmac
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import structlog
@@ -42,8 +42,10 @@ HEADER = "X-API-Key"
 _HEADER_ASGI = HEADER.lower().encode("latin-1")
 ESQUEMA_OPENAPI = "ChaveApi"
 # Rotas abertas, comparadas com o caminho da rota (sem o root_path). Toda outra rota,
-# inclusive uma criada depois, exige a chave.
-ROTAS_ABERTAS = frozenset({"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
+# inclusive uma criada depois, exige a chave. A documentação fica aberta só com
+# API_DOCUMENTACAO_ABERTA=true (padrão).
+ROTAS_SEMPRE_ABERTAS = frozenset({"/health"})
+ROTAS_DOCUMENTACAO = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
 # 256 bits de entropia: força bruta fora de alcance, sem limite de tentativas.
 BYTES_CHAVE = 32
 
@@ -58,13 +60,15 @@ def hash_chave(chave: str | bytes) -> str:
     return hashlib.sha256(dados).hexdigest()
 
 
-def identificar(chave: bytes, chaves: Mapping[str, SecretStr]) -> str | None:
-    """Sistema dono da chave, ou None. Compara com todos os hashes, sem parar no primeiro."""
+def identificar(chave: bytes, chaves: Mapping[str, Sequence[SecretStr]]) -> str | None:
+    """Sistema dono da chave, ou None. Compara com todos os hashes de todos os sistemas
+    (até 2 por sistema, na troca de chave), sem parar no primeiro."""
     recebido = hash_chave(chave).encode("ascii")
     encontrado: str | None = None
-    for sistema, esperado in chaves.items():
-        if hmac.compare_digest(recebido, esperado.get_secret_value().encode("ascii")):
-            encontrado = sistema
+    for sistema, hashes in chaves.items():
+        for esperado in hashes:
+            if hmac.compare_digest(recebido, esperado.get_secret_value().encode("ascii")):
+                encontrado = sistema
     return encontrado
 
 
@@ -77,8 +81,10 @@ def caminho_da_rota(scope: Scope) -> str:
     return caminho
 
 
-def rota_aberta(caminho: str) -> bool:
-    return caminho in ROTAS_ABERTAS
+def rota_aberta(caminho: str, documentacao_aberta: bool = True) -> bool:
+    if caminho in ROTAS_SEMPRE_ABERTAS:
+        return True
+    return documentacao_aberta and caminho in ROTAS_DOCUMENTACAO
 
 
 def resposta_nao_autenticado(request: Request, motivo: MotivoErro) -> JSONResponse:
@@ -102,9 +108,15 @@ class AutenticacaoChaveApi:
         self.app = app
         self.ligada = settings.api_autenticacao
         self.chaves = dict(settings.api_chaves)
+        self.documentacao_aberta = settings.api_documentacao_aberta
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not self.ligada or rota_aberta(caminho_da_rota(scope)):
+        caminho = caminho_da_rota(scope) if scope["type"] == "http" else ""
+        if (
+            scope["type"] != "http"
+            or not self.ligada
+            or rota_aberta(caminho, self.documentacao_aberta)
+        ):
             await self.app(scope, receive, send)
             return
 
@@ -131,6 +143,8 @@ class AutenticacaoChaveApi:
                 id_processamento=id_da_requisicao(request),
                 motivo=motivo.value,
                 metodo=scope.get("method"),
+                # Caminho sem a query string: ajuda a achar um chamador mal configurado.
+                rota=caminho,
             )
             await resposta(scope, receive, send)
             return
