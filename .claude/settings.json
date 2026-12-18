@@ -4,7 +4,10 @@
     "deny": [
       "Read(.env)",
       "Read(.env.*)",
-      "Read(!.env.example)"
+      "Read(!.env.example)",
+      "Bash(uv run trama approve *)",
+      "Bash(trama approve *)",
+      "Edit(/.trama/approvals/**)"
     ]
   },
   "hooks": {
@@ -24,7 +27,8 @@
     "trama": {
       "source": {
         "source": "github",
-        "repo": "Ryan-R-C/trama"
+        "repo": "Ryan-R-C/trama",
+        "ref": "trama-agent-v0.1.0"
       }
     }
   },
