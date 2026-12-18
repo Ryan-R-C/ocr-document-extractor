@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.api import autenticacao
 from app.api.contrato import (
     EXEMPLOS,
     AcaoSugerida,
@@ -124,6 +125,7 @@ def criar_app(
 
     @asynccontextmanager
     async def ciclo_de_vida(_: FastAPI) -> AsyncIterator[None]:
+        autenticacao.avisar_configuracao(settings)
         # Carrega o modelo do OCR antes da primeira requisição.
         if aquecer is not None:
             inicio = asyncio.get_running_loop().time()
@@ -163,6 +165,7 @@ def criar_app(
             if "HTTPValidationError" not in json.dumps(documento.get("paths", {})):
                 schemas.pop("HTTPValidationError", None)
                 schemas.pop("ValidationError", None)
+            autenticacao.documentar(documento)
             app.openapi_schema = documento
         return app.openapi_schema
 
@@ -175,6 +178,9 @@ def criar_app(
     # Base64 ocupa ~4/3 do binário; folga para o JSON em volta.
     limite_corpo = math.ceil(settings.arquivo_max_bytes / 3) * 4 + 64 * 1024
     app.add_middleware(LimiteCorpo, limite_bytes=int(limite_corpo * 1.05))
+    # Adicionado por último = o mais externo: a chave é conferida antes do limite de tamanho
+    # e de qualquer leitura do corpo (401 antes de 413 e de 400).
+    app.add_middleware(autenticacao.AutenticacaoChaveApi, settings=settings)
 
     @app.exception_handler(RequestValidationError)
     async def _validacao(request: Request, erro: RequestValidationError) -> JSONResponse:
@@ -189,7 +195,10 @@ def criar_app(
     @app.exception_handler(Exception)
     async def _interno(request: Request, erro: Exception) -> JSONResponse:
         log.error(
-            "erro_interno", id_processamento=id_da_requisicao(request), erro=type(erro).__name__
+            "erro_interno",
+            id_processamento=id_da_requisicao(request),
+            sistema=getattr(request.state, "sistema", None),
+            erro=type(erro).__name__,
         )
         return _erro(
             request,
