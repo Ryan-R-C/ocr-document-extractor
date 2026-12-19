@@ -1,12 +1,13 @@
 # Project status
 
-Updated on 2026-12-18. At most 30 lines; the detail lives in `docs/relatorios/` and `docs/decisoes.md`.
+Updated on 2026-12-19. At most 30 lines; the detail lives in `docs/relatorios/` and `docs/decisoes.md`.
 
 ## On main
 
 - Phases 0 to 3 implemented and tested, each with a report in `docs/relatorios/fase-N.md`.
-- Gate 1 (baseline with GPT): **not reached**. The implementation is ready; it still has to be measured on the real ground truth with volume.
+- Gate 1 (baseline with GPT): **not reached**. Moving on to Phases 2 and 3 this way was accepted (decision 158); the baseline runs on the real ground truth before the Gate 2+3 round.
 - Gate 2+3: only the preliminary report (`docs/relatorios/portao-2-3-preliminar.md`), with 6 real images in the tuning partition: 0 escaped errors and 0 hallucinations in 16 approved critical fields, with no statistical value.
+- API with one key per system (`X-API-Key`; decisions 154 and 159 to 163) and review cases expiring after 30 days (decision 151).
 - The default tests (fakes, no PaddleOCR) pass; CI runs `make lint` and `make test`.
 
 ## Main blocker
@@ -22,4 +23,4 @@ The real ground truth has 6 images. The gate needs about 1,400 to 2,000 document
 ## Open decisions that block work
 
 - Are "two of three reads without the OCR" enough to approve? Today, no: the field stays in review.
-- Multi-page PDF (CTPS), API authentication and the `tipo_documento` enum names in the destination system.
+- Depend on the ground truth with volume: minimum number per subtype and UF, initial model, PaddleOCR or cloud, calibration of the capture flags and the Phase 4 providers.

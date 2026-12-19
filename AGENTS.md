@@ -16,7 +16,7 @@ two disagree, `CLAUDE.md` wins, and whoever notices fixes this file in the same 
 
 ```bash
 uv sync                # dev dependencies, without the PaddleOCR extra (what CI installs)
-make setup             # uv sync --extra ocr, .env from .env.example, synthetic ground truth
+make setup             # uv sync --extra ocr, .env, local API key (.chave-api-local), synthetic ground truth
 make lint              # ruff check . && ruff format --check . && mypy app avaliacao tests
 make test              # pytest default suite: fakes, SQLite, S3 mocked with moto
 make openapi           # regenerate docs/openapi.json after any contract change
@@ -47,7 +47,7 @@ opt-in and not part of CI. Tests marked `provider_real` never run by default.
   truth stays outside git (`gabarito/`, `dados/` and `saidas/` are git-ignored), and its
   holdout partition is never used to tune anything.
 - **Never name the client company** the project was built for, anywhere.
-- **No secrets in git.** Never commit `.env`; configuration goes through `app/config.py`
+- **No secrets in git.** Never commit `.env` or `.chave-api-local`, and keep only key hashes in `API_CHAVES`; configuration goes through `app/config.py`
   and `.env.example` (no real values).
 - Only `app/providers/<provider>/` imports a provider SDK. Everything runs on CPU.
 - No change of provider, model, prompt or rule goes in if it worsens the escaped error on

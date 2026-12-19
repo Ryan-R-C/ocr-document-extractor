@@ -11,8 +11,9 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 from app.api import openapi
+from app.api.autenticacao import EXEMPLO_401
 from app.api.contrato import EXEMPLOS
-from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png
+from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png, montar_cliente
 
 URI = "urn:openapi"
 
@@ -50,8 +51,8 @@ def test_exemplos_embutidos_no_openapi_validam(documento: dict[str, Any]) -> Non
 
 def test_rota_documenta_todos_os_codigos(documento: dict[str, Any]) -> None:
     respostas = documento["paths"]["/v1/extracoes"]["post"]["responses"]
-    assert set(respostas) == {"200", "400", "404", "413", "422", "500", "502", "504"}
-    for codigo in ("400", "404", "413", "422", "500", "502", "504"):
+    assert set(respostas) == {"200", "400", "401", "404", "413", "422", "500", "502", "504"}
+    for codigo in ("400", "401", "404", "413", "422", "500", "502", "504"):
         ref = respostas[codigo]["content"]["application/json"]["schema"]["$ref"]
         assert ref.endswith("/RespostaErro")
 
@@ -61,14 +62,39 @@ def test_rotas_assincronas_documentadas(documento: dict[str, Any]) -> None:
         return str(respostas[codigo]["content"]["application/json"]["schema"]["$ref"])
 
     post = documento["paths"]["/v1/extracoes/assincronas"]["post"]["responses"]
-    assert set(post) == {"202", "400", "413", "422", "500"} - {"422"}
+    assert set(post) == {"202", "400", "401", "413", "500"}
     assert ref(post, "202").endswith("/RespostaAceita")
+    assert ref(post, "401").endswith("/RespostaErro")
     get = documento["paths"]["/v1/extracoes/{id_processamento}"]["get"]["responses"]
-    assert set(get) == {"200", "202", "404", "422", "500", "502", "504"}
+    assert set(get) == {"200", "202", "401", "404", "422", "500", "502", "504"}
     assert ref(get, "200").endswith("/RespostaExtracao")
     assert ref(get, "202").endswith("/RespostaAceita")
-    for codigo in ("404", "422", "500", "502", "504"):
+    for codigo in ("401", "404", "422", "500", "502", "504"):
         assert ref(get, codigo).endswith("/RespostaErro")
+
+
+def test_chave_de_api_documentada(documento: dict[str, Any]) -> None:
+    esquemas = documento["components"]["securitySchemes"]
+    assert esquemas == {
+        "ChaveApi": {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-API-Key",
+            "description": esquemas["ChaveApi"]["description"],
+        }
+    }
+    for caminho, operacoes in documento["paths"].items():
+        for operacao in operacoes.values():
+            if caminho == "/health":
+                assert "security" not in operacao and "401" not in operacao["responses"]
+            else:
+                assert caminho.startswith("/v1/")
+                assert operacao["security"] == [{"ChaveApi": []}]
+                assert "401" in operacao["responses"]
+    validador(documento, "RespostaErro").validate(EXEMPLO_401)
+    schemas = documento["components"]["schemas"]
+    assert "NAO_AUTENTICADO" in schemas["CodigoErro"]["enum"]
+    assert {"CHAVE_API_AUSENTE", "CHAVE_API_INVALIDA"} <= set(schemas["MotivoErro"]["enum"])
 
 
 def test_enums_do_plano(documento: dict[str, Any]) -> None:
@@ -123,6 +149,13 @@ def test_respostas_reais_validam(documento, cliente, gravar) -> None:
 
     saude = cliente.get("/health")
     validador(documento, "RespostaSaude").validate(saude.json())
+
+
+def test_resposta_401_valida(documento, settings, servico) -> None:
+    sem_chave = montar_cliente(settings, servico, chave=None)
+    resposta = sem_chave.post("/v1/extracoes", json={"tipo_documento": "CPF"})
+    assert resposta.status_code == 401
+    validador(documento, "RespostaErro").validate(resposta.json())
 
 
 def test_resposta_200_com_valores_nulos_explicitos(cliente, gravar) -> None:

@@ -104,7 +104,7 @@ Adopted (see `docs/decisoes.md`): Python 3.12, uv, pydantic-settings, SQLAlchemy
 
 Update this section as commands come to exist.
 
-- `make setup`: dependencies, `.env` from `.env.example` and the synthetic demo ground truth
+- `make setup`: dependencies, `.env` from `.env.example`, the local API key and the synthetic demo ground truth
 - `make up` / `make down`: api, worker, postgres, s3 (RustFS) and the cleanup job via Docker Compose; the `preparar` service applies the migrations and configures the bucket
 - `uv run trabalhador`: processes the queue of the asynchronous mode (scales with more containers)
 - `make setup` installs the `ocr` extra (PaddleOCR); the weights come from Hugging Face on first use, or are already in the Docker image
@@ -121,24 +121,27 @@ Update this section as commands come to exist.
 - `uv run medir-ocr --imagens <dir> [--limite N]`: PaddleOCR time and memory per image (run in the container)
 - `uv run revisao exportar|importar`: review cases out for human checking and back into the ground truth (see `docs/gabarito.md`)
 - `uv run tabelas municipios [--arquivo]` / `uv run tabelas cbo --arquivo`: updates the rule tables (`app/regras/tabelas/fontes.toml`)
+- `uv run chave-api gerar --sistema NAME`: API key for a system that calls the service (header `X-API-Key`); shows the key only once, plus the entry with the hash for `API_CHAVES`. `make setup` runs `uv run chave-api local`, which creates the key of the `local` system in `.chave-api-local` (outside git) if `.env` has none
 
 ## Open decisions — do not decide alone
 
 From the plan:
-- Exact names of the `tipo_documento` enum and of the fields the destination system uses: [TO BE FILLED IN]
-- HTTP code for extraction failure: 422 (suggested) or 400; configurable in `HTTP_STATUS_FALHA_EXTRACAO`.
+- ~~Exact names of the `tipo_documento` enum and of the fields the destination system uses~~: resolved on 2026-12-18, the plan's Portuguese names stay until the owner of the destination system sends the list (decision 153).
+- ~~HTTP code for extraction failure~~: resolved on 2026-12-18, 422, configurable in `HTTP_STATUS_FALHA_EXTRACAO` (decision 150).
 - ~~Maximum response time accepted by the caller, which decides whether the asynchronous mode goes in now~~: resolved on 2026-11-12, the asynchronous mode goes in now (decision 88).
 - Initial model: gpt-6.1-terra, to be confirmed by the baseline.
 - Text reader: PaddleOCR on CPU or a cloud service, decided by the anchoring rate on the ground truth.
-- Default TTL of the artefacts and who accesses the review cases.
+- ~~Default TTL of the artefacts and who accesses the review cases~~: resolved on 2026-12-18, artefacts 8h; review cases 30 days, accessed only by reviewers (decision 151).
 - Size of the ground truth and minimum number of examples per subtype and UF.
 
 Raised while preparing the repository:
 - Where the ground truth is and in what format: importer CSV (`docs/exemplos/exemplo-gabarito/`) + images, outside git in `gabarito/`; first batch with 6 images on 2026-11-28 (decisions 129 to 133). Volume is missing: about 1,400 to 2,000 documents for the gate, depending on the rate of approved critical fields per document (see `docs/exemplos/exemplo-gabarito/README.md`).
 - ~~Does `NAO_VERIFICAVEL` on a critical field block `APROVADO`?~~: resolved on 2026-11-12, it blocks (configurable); every RG outside SP goes to review (decision 101).
-- Handwritten contracts in the paper CTPS: the field table treats them as informative, but the "Never do" section calls them a handwritten critical field.
+- ~~Handwritten contracts in the paper CTPS: critical or informative?~~: resolved on 2026-12-18, informative (decision 156).
 - ~~Critical field `AUSENTE`: 422 or review?~~: resolved on 2026-11-12, review, configurable in `CRITICO_AUSENTE` (decision 101).
 - In the re-read, is "two of three reads agree" without the OCR among them (main VLM + escalation) enough to approve? The adopted default is no: the field stays in review, to respect "no value approved without appearing in both reads".
-- Multi-page PDF (CTPS): which pages to process and how to merge the fields.
-- API authentication: the plan does not define it.
+- ~~Multi-page PDF (CTPS)~~: resolved on 2026-12-18, only the first page for now (decisions 11 and 155).
+- ~~API authentication~~: resolved on 2026-12-18, one API key for each system that calls the service (decision 154).
 - ~~PyMuPDF is AGPL~~: resolved in Phase 0 with pypdfium2.
+- ~~Scope of CRNM/DPRNM, proof of address and proof of registration status~~: resolved on 2026-12-18, CRNM/DPRNM and proof of address are out until Gate 2+3; proof of registration status is `CPF_COMPROVANTE` (decision 152).
+- Depend on the ground truth with volume: minimum number per subtype and UF, "two of three without the OCR", initial model, PaddleOCR or cloud, calibration of the capture flags and the Phase 4 providers (decision 158 records that Gate 1 "not reached" was accepted and that the Phase 1 baseline runs before the Gate 2+3 round).

@@ -102,14 +102,18 @@ Errors always carry `id_processamento`, an `erro` code, a list of `motivos` and 
 
 | HTTP | When | Example reasons |
 |---|---|---|
+| 401 | Missing or invalid API key (checked before size and validation) | `CHAVE_API_AUSENTE`, `CHAVE_API_INVALIDA` |
 | 400 | Malformed request | `BASE64_INVALIDO`, `TIPO_DESCONHECIDO`, `FORMATO_NAO_SUPORTADO` |
 | 404 | Unknown or expired id; synchronous mode off | `EXTRACAO_NAO_ENCONTRADA`, `MODO_SINCRONO_DESLIGADO` |
 | 413 | File over the size limit | `ARQUIVO_GRANDE_DEMAIS` |
 | 422 (configurable) | Valid image, but the critical fields cannot be extracted | `NENHUM_DOCUMENTO`, `TIPO_DIVERGENTE`, `LADO_SEM_DADOS`, `IMAGEM_DESFOCADA`, `REFLEXO_EXCESSIVO`, `CAMPO_CRITICO_ILEGIVEL` |
 | 502 / 504 | Provider failed or timed out after retries and fallback | `PROVIDER_INDISPONIVEL`, `TEMPO_ESGOTADO` |
 
-The API has no authentication on `main` yet (an open decision); run it behind a trusted
-network.
+Every `/v1` route needs an API key in the `X-API-Key` header, one key per calling system.
+The configuration (`API_CHAVES`) keeps only the sha256 of each key; create one with
+`uv run chave-api gerar --sistema NAME`, which shows the key once. `/health` stays open,
+and the OpenAPI docs are open only while `API_DOCUMENTACAO_ABERTA=true` (prefer `false` in
+production). `API_AUTENTICACAO=false` is for development only.
 
 ## Architecture
 
@@ -157,7 +161,7 @@ docs/             plan, decisions, phase reports, status (Portuguese)
 Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/) and Docker.
 
 ```bash
-make setup   # uv sync --extra ocr, .env from .env.example, synthetic demo ground truth
+make setup   # uv sync --extra ocr, .env from .env.example, local API key, synthetic ground truth
 make up      # api, worker, postgres, S3 (RustFS) and cleanup job via Docker Compose
 make down
 ```
@@ -165,6 +169,8 @@ make down
 The API listens on `http://localhost:8000`. The `preparar` service applies the migrations
 and configures the bucket before the API starts. The Docker image bakes in the PaddleOCR
 weights; outside Docker they are downloaded from Hugging Face on first use.
+`make setup` also creates the key of the `local` system in `.chave-api-local` (outside git)
+and writes its hash to `.env`, so local calls send that file's content as `X-API-Key`.
 
 All configuration goes through `app/config.py` (pydantic-settings reading `.env`).
 `.env.example` documents every variable; the main groups are:
@@ -174,6 +180,7 @@ All configuration goes through `app/config.py` (pydantic-settings reading `.env`
 - async mode: `EXTRACAO_SINCRONA`, `TRABALHADOR_CONCORRENCIA`, `FILA_*`
 - anchoring and re-read thresholds: `ANCORAGEM_*`, `RELEITURA_*`
 - retention: `ARTEFATOS_TTL`, `CASOS_REVISAO_TTL`, `LIMPEZA_INTERVALO_S`
+- API authentication: `API_AUTENTICACAO`, `API_CHAVES`, `API_DOCUMENTACAO_ABERTA`
 - API limits and quality thresholds: `HTTP_STATUS_FALHA_EXTRACAO`, `ARQUIVO_MAX_BYTES`,
   `QUALIDADE_*`, `CRITICO_AUSENTE`
 - rule engine: `REGRAS_*`
@@ -193,7 +200,7 @@ uv sync
 uv run gabarito sintetico --saida dados/sintetico
 export LEITOR_VISUAL_PROVIDER=fake LEITOR_TEXTO_PROVIDER=fake LOCALIZADOR_PROVIDER=fake \
        FAKE_GRAVACOES_DIR=dados/sintetico/gravacoes EXTRACAO_SINCRONA=true \
-       DATABASE_URL=sqlite:////tmp/extracao.db
+       DATABASE_URL=sqlite:////tmp/extracao.db API_AUTENTICACAO=false
 uv run alembic upgrade head
 uv run uvicorn app.main:app_padrao --factory --port 8000
 ```

@@ -7,9 +7,10 @@ PARTICAO ?= ajuste
 MODO ?= padrao
 MANIFESTO ?= dados/sintetico/manifesto.jsonl
 
-setup:  ## dependências (com o PaddleOCR), .env local e gabarito sintético de demonstração
+setup:  ## dependências (com o PaddleOCR), .env local, chave de API local e gabarito sintético
 	uv sync --extra ocr
 	@test -f .env || cp .env.example .env
+	@uv run chave-api local --env .env --arquivo .chave-api-local
 	@test -f $(MANIFESTO) || $(MAKE) gabarito-sintetico
 
 up: setup  ## sobe api, postgres, s3 (RustFS) e limpeza (migrações e bucket no serviço preparar)

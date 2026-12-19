@@ -7,7 +7,7 @@ Conteúdo (sob `<prefixo>/<id_processamento>/`):
 - `auditoria.json`: respostas brutas dos providers com tokens e custo, ancoragens (ids e
   caixas das palavras do OCR), dígitos verificadores, releituras com a votação, regras
   aplicadas (id e versão), decisão final, versao_pipeline, horários,
-  id_externo, tempos por etapa e stubs ativos
+  id_externo, sistema que chamou (só o nome, nunca a chave), tempos por etapa e stubs ativos
 - `resposta.json`: código HTTP e corpo devolvido (usado pelo cache)
 
 Contém dados pessoais: fica só no armazenamento de objetos, criptografado, com TTL.
@@ -39,13 +39,18 @@ def _dc(objeto: Any) -> Any:
 
 
 def manifesto(
-    resultado: ResultadoPipeline, http_status: int, corpo: dict[str, Any]
+    resultado: ResultadoPipeline,
+    http_status: int,
+    corpo: dict[str, Any],
+    *,
+    sistema: str | None = None,
 ) -> dict[str, Any]:
     r = resultado.rastro
     lv, lt = r.leitura_visual, r.leitura_texto
     return {
         "id_processamento": r.id_processamento,
         "id_externo": r.id_externo,
+        "sistema": sistema,
         "tipo_documento": r.tipo_documento.value,
         "versao_pipeline": r.versao_pipeline,
         "recebido_em": r.recebido_em.isoformat(),
@@ -152,12 +157,19 @@ def manifesto(
 
 
 def montar_pacote(
-    resultado: ResultadoPipeline, http_status: int, corpo: dict[str, Any]
+    resultado: ResultadoPipeline,
+    http_status: int,
+    corpo: dict[str, Any],
+    *,
+    sistema: str | None = None,
 ) -> dict[str, tuple[bytes, str]]:
     """Mapa caminho relativo → (conteúdo, content-type)."""
     r = resultado.rastro
     arquivos: dict[str, tuple[bytes, str]] = {
-        ARQUIVO_AUDITORIA: (_json(manifesto(resultado, http_status, corpo)), "application/json"),
+        ARQUIVO_AUDITORIA: (
+            _json(manifesto(resultado, http_status, corpo, sistema=sistema)),
+            "application/json",
+        ),
         ARQUIVO_RESPOSTA: (
             _json({"http_status": http_status, "corpo": corpo}),
             "application/json",
