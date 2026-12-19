@@ -23,3 +23,7 @@ O gabarito real tem 6 imagens. O portão precisa de cerca de 1.400 a 2.000 docum
 
 - "Duas de três leituras sem o OCR" bastam para aprovar? Hoje não: o campo fica em revisão.
 - PDF com várias páginas (CTPS), autenticação da API e nomes do enum `tipo_documento` no sistema de destino.
+
+## Trama
+
+- Adotada em 18/12 (PR do plugin `trama-agent`). Depois do merge dos PRs #29 e #30 do trama, o dono aprova a spec com `/trama-agent:approve spec docs/spec/02-rules.md`.
