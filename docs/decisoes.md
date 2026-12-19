@@ -830,7 +830,6 @@ Continuam esperando o gabarito com volume: quantidade mínima por subtipo e UF, 
 sem o OCR" (segue em revisão), modelo inicial, PaddleOCR ou serviço em nuvem, calibração das
 sinalizações de captura e providers da Fase 4.
 
-
 ### Autenticação por chave de API (implementação da decisão 154)
 
 159. **Chave no header `X-API-Key`, checada num middleware ASGI puro, o mais externo.** Ele não
@@ -867,6 +866,10 @@ sinalizações de captura e providers da Fase 4.
      enfileiradas no nome antigo e elas dariam 404).
 163. **Documentação do OpenAPI pode exigir a chave.** `API_DOCUMENTACAO_ABERTA` (padrão `true`):
      com `false`, `/docs`, `/redoc` e `/openapi.json` passam a exigir a chave como as rotas
-     `/v1`, o que reduz o que um desconhecido descobre da API; recomendado em produção. O
-     `/health` continua sempre aberto. O log `autenticacao_recusada` passa a levar a rota (o
-     caminho, sem a query string), para achar um chamador mal configurado.
+     `/v1`, o que reduz o que um desconhecido descobre da API; recomendado em produção. Com
+     `false`, o `/openapi.json` continua disponível para quem manda o `X-API-Key`, como `curl`
+     ou o gerador de cliente de um sistema integrado, e `/docs` e `/redoc` ficam fechados para
+     uso no navegador, que não envia o header ao abrir a página nem quando o Swagger UI busca o
+     `/openapi.json`; a intenção é essa. O `/health` continua sempre aberto. O log
+     `autenticacao_recusada` passa a levar a rota (o caminho, sem a query string), para achar um
+     chamador mal configurado.
