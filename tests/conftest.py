@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from moto import mock_aws
 from PIL import Image, ImageDraw
 
+from app.api.autenticacao import HEADER, hash_chave
 from app.armazenamento.db import criar_engine, criar_sessoes
 from app.armazenamento.modelos import Base
 from app.armazenamento.objetos import Objetos
@@ -29,6 +30,11 @@ from app.servico import ServicoExtracao
 from avaliacao.sintetico import gerar_cpf
 
 NOME_SINTETICO = "ZILAVO PERENU QUIDABE"
+# Chave de API sintética do sistema de teste: os clientes da API já a enviam, então a
+# autenticação fica ligada em todos os testes, como em produção.
+SISTEMA_TESTE = "sistema-teste"
+CHAVE_TESTE = "chave-sintetica-de-teste-0000000000000000000"
+CABECALHO_TESTE = {HEADER: CHAVE_TESTE}
 
 
 @pytest.fixture
@@ -118,6 +124,8 @@ def settings(dir_gravacoes: Path) -> Settings:
         provider_timeout_s=2.0,
         log_json=True,
         extracao_sincrona=True,
+        api_autenticacao=True,
+        api_chaves={SISTEMA_TESTE: hash_chave(CHAVE_TESTE)},
     )
 
 
@@ -147,12 +155,17 @@ def servico(settings: Settings, repositorio: Repositorio, objetos: Objetos) -> S
     return ServicoExtracao(settings, criar_esteira(settings), repositorio, objetos)
 
 
-def montar_cliente(settings: Settings, servico: ServicoExtracao) -> TestClient:
+def montar_cliente(
+    settings: Settings, servico: ServicoExtracao, chave: str | None = CHAVE_TESTE
+) -> TestClient:
+    """Cliente da API que envia `chave` no X-API-Key (None: sem o header)."""
+
     async def saude() -> dict[str, str]:
         return {"banco": "ok", "objetos": "ok"}
 
     app = criar_app(settings=settings, servico=servico, verificar_saude=saude)
-    return TestClient(app, raise_server_exceptions=False)
+    cabecalhos = {HEADER: chave} if chave is not None else None
+    return TestClient(app, raise_server_exceptions=False, headers=cabecalhos)
 
 
 @pytest.fixture

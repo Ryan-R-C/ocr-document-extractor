@@ -6,6 +6,10 @@
   processamento para o histórico de custo (por isso sem chave estrangeira).
 - `tarefas_extracao`: fila do modo assíncrono. A imagem fica no armazenamento de objetos
   (criptografada); o resultado, no pacote de auditoria. Aqui só ficam situação e prazos.
+
+`sistema` é o nome do sistema que chamou a API (autenticação por chave): só ele consulta o
+processamento e reaproveita o cache. Nulo nos registros anteriores à autenticação e com
+`API_AUTENTICACAO=false`.
 """
 
 from __future__ import annotations
@@ -26,13 +30,15 @@ class Processamento(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     id_externo: Mapped[str | None] = mapped_column(String(200), index=True)
+    sistema: Mapped[str | None] = mapped_column(String(64))
     sha256_imagem: Mapped[str | None] = mapped_column(String(64), index=True)
     tipo_documento: Mapped[str] = mapped_column(String(40))
     versao_pipeline: Mapped[str] = mapped_column(String(300))
     # APROVADO | REVISAO | RECUSADO (422) | REQUISICAO_INVALIDA (400/413) | ERRO_PROVIDER (5xx)
     status: Mapped[str] = mapped_column(String(30), index=True)
     http_status: Mapped[int] = mapped_column(Integer)
-    # sha256 + tipo + versao_pipeline; preenchida só quando o resultado pode ser reaproveitado.
+    # sha256 + tipo + versao_pipeline + sistema; preenchida só quando o resultado pode ser
+    # reaproveitado.
     chave_cache: Mapped[str | None] = mapped_column(String(64))
     origem_cache_id: Mapped[str | None] = mapped_column(String(36))
     prefixo_pacote: Mapped[str | None] = mapped_column(String(200))
@@ -87,6 +93,7 @@ class TarefaExtracao(Base):
     # Mesmo id do processamento: a consulta usa um id só.
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     id_externo: Mapped[str | None] = mapped_column(String(200))
+    sistema: Mapped[str | None] = mapped_column(String(64))
     tipo_documento: Mapped[str] = mapped_column(String(40))
     sha256_imagem: Mapped[str] = mapped_column(String(64))
     formato: Mapped[str] = mapped_column(String(10))

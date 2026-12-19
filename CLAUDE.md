@@ -117,24 +117,27 @@ Atualize esta seção à medida que os comandos existirem.
 - `uv run medir-ocr --imagens <dir> [--limite N]`: tempo e memória do PaddleOCR por imagem (rodar no container)
 - `uv run revisao exportar|importar`: casos em revisão para conferência humana e de volta ao gabarito (ver `docs/gabarito.md`)
 - `uv run tabelas municipios [--arquivo]` / `uv run tabelas cbo --arquivo`: atualiza as tabelas das regras (`app/regras/tabelas/fontes.toml`)
+- `uv run chave-api gerar --sistema NOME`: chave de API de um sistema que chama o serviço (header `X-API-Key`); mostra a chave uma única vez e a entrada com o hash para `API_CHAVES`. O `make setup` roda `uv run chave-api local`, que cria a chave do sistema `local` em `.chave-api-local` (fora do git) se o `.env` não tiver nenhuma
 
 ## Decisões em aberto — não decidir sozinho
 
 Do plano:
-- Nomes exatos do enum `tipo_documento` e dos campos que o sistema de destino usa: [A PREENCHER]
-- Código HTTP para falha de extração: 422 (sugerido) ou 400; fica configurável em `HTTP_STATUS_FALHA_EXTRACAO`.
+- ~~Nomes exatos do enum `tipo_documento` e dos campos que o sistema de destino usa~~: resolvido em 2026-12-18, ficam os nomes em português do plano até o dono do sistema de destino mandar a lista (decisão 153).
+- ~~Código HTTP para falha de extração~~: resolvido em 2026-12-18, 422, configurável em `HTTP_STATUS_FALHA_EXTRACAO` (decisão 150).
 - ~~Tempo máximo de resposta aceito pelo chamador, que define se o modo assíncrono entra já~~: resolvido em 2026-11-12, o modo assíncrono entra já (decisão 88).
 - Modelo inicial: gpt-6.1-terra, a confirmar pelo baseline.
 - Leitor de texto: PaddleOCR em CPU ou serviço em nuvem, decidido pela taxa de ancoragem no gabarito.
-- TTL padrão dos artefatos e quem acessa os casos em revisão.
+- ~~TTL padrão dos artefatos e quem acessa os casos em revisão~~: resolvido em 2026-12-18, artefatos 8h; casos em revisão 30 dias, acesso só de quem revisa (decisão 151).
 - Tamanho do gabarito e quantidade mínima de exemplos por subtipo e UF.
 
 Levantadas na preparação do repositório:
 - Onde está o gabarito e em que formato: CSV do importador (`docs/exemplos/exemplo-gabarito/`) + imagens, fora do git em `gabarito/`; primeiro lote com 6 imagens em 2026-11-28 (decisões 129 a 133). Falta volume: cerca de 1.400 a 2.000 documentos para o portão, conforme a taxa de críticos aprovados por documento (ver `docs/exemplos/exemplo-gabarito/README.md`).
 - ~~`NAO_VERIFICAVEL` em campo crítico bloqueia o `APROVADO`?~~: resolvido em 2026-11-12, bloqueia (configurável); todo RG fora de SP vai para revisão (decisão 101).
-- Contratos manuscritos da CTPS física: a tabela de campos os trata como informativos, mas a seção "Nunca fazer" os chama de campo manuscrito crítico.
+- ~~Contratos manuscritos da CTPS física: críticos ou informativos?~~: resolvido em 2026-12-18, informativos (decisão 156).
 - ~~Campo crítico `AUSENTE`: 422 ou revisão?~~: resolvido em 2026-11-12, revisão, configurável em `CRITICO_AUSENTE` (decisão 101).
 - Na releitura, "duas de três leituras concordam" sem o OCR entre elas (VLM principal + escalada) basta para aprovar? O padrão adotado é não: o campo fica em revisão, para respeitar "nenhum valor aprovado sem aparecer nas duas leituras".
-- PDF com várias páginas (CTPS): quais páginas processar e como juntar os campos.
-- Autenticação da API: o plano não define.
+- ~~PDF com várias páginas (CTPS)~~: resolvido em 2026-12-18, só a primeira página por enquanto (decisões 11 e 155).
+- ~~Autenticação da API~~: resolvido em 2026-12-18, uma chave de API para cada sistema que chama o serviço (decisão 154).
 - ~~PyMuPDF é AGPL~~: resolvido na Fase 0 com pypdfium2.
+- ~~Escopo de CRNM/DPRNM, comprovante de endereço e comprovante de situação cadastral~~: resolvido em 2026-12-18, CRNM/DPRNM e comprovante de endereço fora até o Portão 2+3; comprovante de situação cadastral é `CPF_COMPROVANTE` (decisão 152).
+- Dependem do gabarito com volume: quantidade mínima por subtipo e UF, "duas de três sem o OCR", modelo inicial, PaddleOCR ou nuvem, calibração das sinalizações de captura e providers da Fase 4 (decisão 158 registra que o Portão 1 "não atingido" foi aceito e que o baseline da Fase 1 roda antes da rodada do Portão 2+3).

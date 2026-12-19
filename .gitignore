@@ -13,6 +13,8 @@ build/
 
 # Ambiente
 .env
+# Chave de API local (make setup / uv run chave-api local)
+.chave-api-local
 
 # Dados: gabarito real, gravações locais e saídas do avaliador nunca entram no git
 gabarito/

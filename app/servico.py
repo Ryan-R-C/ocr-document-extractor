@@ -4,6 +4,10 @@ Fica fora do FastAPI. Dois modos usam o mesmo fluxo:
 - síncrono (`processar`): a requisição espera a esteira;
 - assíncrono (`enfileirar` → trabalhador chama `processar_tarefa` → `consultar`): o POST
   responde 202 na hora e o resultado é lido do pacote de auditoria quando concluir.
+
+`sistema` é o sistema autenticado pela chave de API (None com a autenticação desligada). Ele
+fica no registro, na tarefa e no pacote de auditoria; a consulta só devolve o que o próprio
+sistema criou e o cache só reaproveita resultado do mesmo sistema.
 """
 
 from __future__ import annotations
@@ -103,7 +107,11 @@ class ServicoExtracao:
         self.fila = fila or Fila(repositorio.sessoes)
 
     async def processar(
-        self, requisicao: RequisicaoExtracao, id_processamento: str | None = None
+        self,
+        requisicao: RequisicaoExtracao,
+        id_processamento: str | None = None,
+        *,
+        sistema: str | None,
     ) -> RespostaServico:
         id_proc = id_processamento or str(uuid.uuid4())
         rastro = self.esteira.novo_rastro(id_proc, requisicao.tipo_documento, requisicao.id_externo)
@@ -113,21 +121,25 @@ class ServicoExtracao:
         except (FalhaRequisicao, FalhaArquivoGrande) as falha:
             rastro.concluido_em = datetime.now(UTC)
             resultado = ResultadoPipeline(rastro=rastro, falha=falha)
-            return await self._concluir(resultado)
+            return await self._concluir(resultado, sistema)
 
         do_cache = await self._do_cache(
-            id_proc, requisicao.tipo_documento, requisicao.id_externo, arquivo.sha256
+            id_proc, requisicao.tipo_documento, requisicao.id_externo, arquivo.sha256, sistema
         )
         if do_cache is not None:
             return do_cache
 
         resultado = await self.esteira.processar_arquivo(rastro, arquivo)
-        return await self._concluir(resultado)
+        return await self._concluir(resultado, sistema)
 
     # --- Modo assíncrono ------------------------------------------------------------------
 
     async def enfileirar(
-        self, requisicao: RequisicaoExtracao, id_processamento: str | None = None
+        self,
+        requisicao: RequisicaoExtracao,
+        id_processamento: str | None = None,
+        *,
+        sistema: str | None,
     ) -> RespostaServico:
         """Valida o arquivo (400/413 na hora), confere o cache e põe na fila: 202."""
         id_proc = id_processamento or str(uuid.uuid4())
@@ -136,11 +148,11 @@ class ServicoExtracao:
             arquivo = decodificacao.decodificar_base64(requisicao.imagem_base64, self.settings)
         except (FalhaRequisicao, FalhaArquivoGrande) as falha:
             rastro.concluido_em = datetime.now(UTC)
-            return await self._concluir(ResultadoPipeline(rastro=rastro, falha=falha))
+            return await self._concluir(ResultadoPipeline(rastro=rastro, falha=falha), sistema)
 
         agora = datetime.now(UTC)
         do_cache = await self._do_cache(
-            id_proc, requisicao.tipo_documento, requisicao.id_externo, arquivo.sha256
+            id_proc, requisicao.tipo_documento, requisicao.id_externo, arquivo.sha256, sistema
         )
         if do_cache is not None:
             return self._aceita(id_proc, SituacaoExtracao.CONCLUIDA, agora)
@@ -150,6 +162,7 @@ class ServicoExtracao:
         tarefa = TarefaExtracao(
             id=id_proc,
             id_externo=requisicao.id_externo,
+            sistema=sistema,
             tipo_documento=requisicao.tipo_documento.value,
             sha256_imagem=arquivo.sha256,
             formato=arquivo.formato.value,
@@ -184,10 +197,12 @@ class ServicoExtracao:
             headers["Retry-After"] = str(self.settings.consulta_retry_after_s)
         return RespostaServico(id_proc, 202, corpo, headers=headers)
 
-    async def consultar(self, id_processamento: str) -> RespostaServico:
+    async def consultar(self, id_processamento: str, *, sistema: str | None) -> RespostaServico:
         """Resultado concluído (mesmo corpo e código do síncrono), 202 enquanto não
-        conclui, ou 404."""
+        conclui, ou 404. Extração de outro sistema dá o mesmo 404 de id desconhecido."""
         processamento = await asyncio.to_thread(self.repositorio.obter, id_processamento)
+        if processamento is not None and processamento.sistema != sistema:
+            processamento = None
         if processamento is not None and processamento.prefixo_pacote:
             bruto = await asyncio.to_thread(
                 self.objetos.ler, f"{processamento.prefixo_pacote}/{auditoria.ARQUIVO_RESPOSTA}"
@@ -199,6 +214,8 @@ class ServicoExtracao:
                 return RespostaServico(id_processamento, guardado["http_status"], corpo)
 
         tarefa = await asyncio.to_thread(self.fila.obter, id_processamento)
+        if tarefa is not None and tarefa.sistema != sistema:
+            tarefa = None
         if tarefa is not None and tarefa.situacao != CONCLUIDA:
             posicao = None
             if tarefa.situacao == PENDENTE:
@@ -231,7 +248,9 @@ class ServicoExtracao:
             await self._concluir_tarefa_com_erro(id_proc, "imagem_ausente")
             return "concluida"
 
-        do_cache = await self._do_cache(id_proc, tipo, tarefa.id_externo, tarefa.sha256_imagem)
+        do_cache = await self._do_cache(
+            id_proc, tipo, tarefa.id_externo, tarefa.sha256_imagem, tarefa.sistema
+        )
         if do_cache is not None:
             await asyncio.to_thread(
                 self.fila.concluir, id_proc, datetime.now(UTC), do_cache.http_status
@@ -267,7 +286,7 @@ class ServicoExtracao:
             )
             return "devolvida"
 
-        resposta = await self._concluir(resultado)
+        resposta = await self._concluir(resultado, tarefa.sistema)
         if resposta.prefixo_pacote is None:
             await self._concluir_tarefa_com_erro(id_proc, "auditoria_falhou")
             return "concluida"
@@ -291,12 +310,18 @@ class ServicoExtracao:
     # --- Comum aos dois modos ---------------------------------------------------------------
 
     async def _do_cache(
-        self, id_proc: str, tipo: TipoDocumento, id_externo: str | None, sha256: str
+        self,
+        id_proc: str,
+        tipo: TipoDocumento,
+        id_externo: str | None,
+        sha256: str,
+        sistema: str | None,
     ) -> RespostaServico | None:
-        chave = chave_cache(sha256, tipo.value, self.esteira.versao)
+        # A chave já inclui o sistema; a conferência do dono é a segunda barreira.
+        chave = chave_cache(sha256, tipo.value, self.esteira.versao, sistema)
         agora = datetime.now(UTC)
         original = await asyncio.to_thread(self.repositorio.buscar_cache, chave, agora)
-        if original is None or not original.prefixo_pacote:
+        if original is None or not original.prefixo_pacote or original.sistema != sistema:
             return None
         bruto = await asyncio.to_thread(
             self.objetos.ler, f"{original.prefixo_pacote}/{auditoria.ARQUIVO_RESPOSTA}"
@@ -309,6 +334,7 @@ class ServicoExtracao:
         registro = Processamento(
             id=id_proc,
             id_externo=id_externo,
+            sistema=sistema,
             sha256_imagem=sha256,
             tipo_documento=tipo.value,
             versao_pipeline=original.versao_pipeline,
@@ -338,7 +364,7 @@ class ServicoExtracao:
             prefixo_pacote=original.prefixo_pacote,
         )
 
-    async def _concluir(self, resultado: ResultadoPipeline) -> RespostaServico:
+    async def _concluir(self, resultado: ResultadoPipeline, sistema: str | None) -> RespostaServico:
         rastro = resultado.rastro
         if resultado.resposta is not None:
             http, corpo = 200, resultado.resposta.model_dump(mode="json")
@@ -347,7 +373,7 @@ class ServicoExtracao:
             http = status_http(resultado.falha, self.settings)
             corpo = corpo_erro(rastro.id_processamento, resultado.falha)
 
-        prefixo = await asyncio.to_thread(self._persistir, resultado, http, corpo)
+        prefixo = await asyncio.to_thread(self._persistir, resultado, http, corpo, sistema)
         log.info(
             "extracao_concluida",
             id_processamento=rastro.id_processamento,
@@ -361,7 +387,11 @@ class ServicoExtracao:
         return RespostaServico(rastro.id_processamento, http, corpo, prefixo_pacote=prefixo)
 
     def _persistir(
-        self, resultado: ResultadoPipeline, http: int, corpo: dict[str, Any]
+        self,
+        resultado: ResultadoPipeline,
+        http: int,
+        corpo: dict[str, Any],
+        sistema: str | None,
     ) -> str | None:
         rastro = resultado.rastro
         agora = datetime.now(UTC)
@@ -372,7 +402,7 @@ class ServicoExtracao:
             prefixo = retencao.prefixo_pacote(self.settings, rastro.id_processamento)
             try:
                 for caminho, (conteudo, tipo) in auditoria.montar_pacote(
-                    resultado, http, corpo
+                    resultado, http, corpo, sistema=sistema
                 ).items():
                     self.objetos.gravar(f"{prefixo}/{caminho}", conteudo, tipo)
             except Exception as erro:
@@ -395,13 +425,17 @@ class ServicoExtracao:
         processamento = Processamento(
             id=rastro.id_processamento,
             id_externo=rastro.id_externo,
+            sistema=sistema,
             sha256_imagem=rastro.arquivo.sha256 if rastro.arquivo else None,
             tipo_documento=rastro.tipo_documento.value,
             versao_pipeline=rastro.versao_pipeline,
             status=_status_registro(resultado),
             http_status=http,
             chave_cache=chave_cache(
-                rastro.arquivo.sha256, rastro.tipo_documento.value, rastro.versao_pipeline
+                rastro.arquivo.sha256,
+                rastro.tipo_documento.value,
+                rastro.versao_pipeline,
+                sistema,
             )
             if reaproveitavel and rastro.arquivo
             else None,
