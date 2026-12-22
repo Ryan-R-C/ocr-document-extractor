@@ -28,13 +28,13 @@ _CERTIDAO = Certidao()
 
 # Tamanho e alfabeto exatos de cada documento, antes do cálculo do dígito.
 _FORMATOS: dict[Verificador, re.Pattern[str]] = {
-    Verificador.CPF: re.compile(r"\d{11}"),
-    Verificador.CNPJ: re.compile(r"[0-9A-Z]{12}\d{2}"),
-    Verificador.CNH: re.compile(r"\d{11}"),
-    Verificador.PIS: re.compile(r"\d{11}"),
-    Verificador.TITULO_ELEITOR: re.compile(r"\d{12}"),
-    Verificador.CNS: re.compile(r"\d{15}"),
-    Verificador.RG_SP: re.compile(r"\d{8}[\dX]"),
+    Verificador.CPF: re.compile(r"\d{11}", re.ASCII),
+    Verificador.CNPJ: re.compile(r"[0-9A-Z]{12}\d{2}", re.ASCII),
+    Verificador.CNH: re.compile(r"\d{11}", re.ASCII),
+    Verificador.PIS: re.compile(r"\d{11}", re.ASCII),
+    Verificador.TITULO_ELEITOR: re.compile(r"\d{12}", re.ASCII),
+    Verificador.CNS: re.compile(r"\d{15}", re.ASCII),
+    Verificador.RG_SP: re.compile(r"\d{8}[\dX]", re.ASCII),
 }
 
 
@@ -66,7 +66,7 @@ def rg_sp_valido(valor: str) -> bool:
 
 
 def certidao_valida(matricula: str) -> bool:
-    return bool(re.fullmatch(r"\d{32}", matricula)) and _CERTIDAO.validate(matricula)
+    return bool(re.fullmatch(r"\d{32}", matricula, re.ASCII)) and _CERTIDAO.validate(matricula)
 
 
 def verificar(verificador: Verificador, valor: str) -> bool:

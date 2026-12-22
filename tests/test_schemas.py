@@ -124,6 +124,13 @@ def test_prompts_sem_dados_realistas() -> None:
         (TipoValor.SERIE_CTPS, "04217-SP", "04217"),  # o sufixo do carimbo é a UF
         (TipoValor.SERIE_CTPS, "04217-XX", None),
         (TipoValor.SERIE_CTPS, "0035A", None),
+        # Only ASCII digits: full-width and Arabic-Indic digits are never kept nor converted.
+        (TipoValor.CPF, "\uff11\uff12\uff13.456.789-09", None),
+        (TipoValor.CPF, "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0669", None),
+        (TipoValor.DATA, "\uff11\uff12/03/2015", None),
+        (TipoValor.DIGITOS, "12\uff13\uff14", None),
+        (TipoValor.CNPJ, "12.ABC.345/01DE-\uff13\uff15", None),
+        (TipoValor.SERIE_CTPS, "\uff10\uff14217-SP", None),
     ],
 )
 def test_normalizacao(tipo, entrada, esperado) -> None:

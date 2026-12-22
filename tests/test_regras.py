@@ -116,6 +116,32 @@ def test_cpf_curto_nunca_e_completado_com_zeros() -> None:
     assert not digitos.verificar(Verificador.CPF, numero[:-1])
 
 
+# Full-width (U+FF10..) and Arabic-Indic (U+0660..) digits: `int()` accepts them.
+_LARGURA_TOTAL = str.maketrans("0123456789", "".join(chr(0xFF10 + i) for i in range(10)))
+_ARABICOS = str.maketrans("0123456789", "".join(chr(0x0660 + i) for i in range(10)))
+
+
+@pytest.mark.parametrize("tabela", [_LARGURA_TOTAL, _ARABICOS])
+@pytest.mark.parametrize(
+    ("verificador", "tamanho"),
+    [
+        (Verificador.CPF, 11),
+        (Verificador.CNPJ, 14),
+        (Verificador.CNH, 11),
+        (Verificador.PIS, 11),
+        (Verificador.RG_SP, 9),
+    ],
+)
+def test_digitos_unicode_nunca_conferem(verificador: Verificador, tamanho: int, tabela) -> None:
+    """Only ASCII digits are a valid alphabet, even when the check digit would add up."""
+    if verificador is Verificador.CPF:
+        numero = cpf().replace(".", "").replace("-", "")
+    else:
+        numero = com_dv(verificador, tamanho)
+    assert digitos.verificar(verificador, numero)
+    assert not digitos.verificar(verificador, numero.translate(tabela))
+
+
 def test_cnpj_numerico_e_alfanumerico() -> None:
     numerico = com_dv(Verificador.CNPJ, 14)
     assert digitos.cnpj_valido(numerico)
