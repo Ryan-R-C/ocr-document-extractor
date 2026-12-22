@@ -5,6 +5,7 @@
 .ruff_cache
 .pytest_cache
 .env
+.chave-api-local
 dados
 saidas
 gravacoes

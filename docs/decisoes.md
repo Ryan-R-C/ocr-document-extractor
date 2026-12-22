@@ -44,7 +44,7 @@ não travar a fase, mas precisa do seu aval.
     vale para o arquivo decodificado (`ARQUIVO_MAX_BYTES`, padrão 10 MB) e é conferido antes
     de decodificar, pelo `Content-Length` e pelo tamanho do texto. Resolução acima de
     `IMAGEM_PIXELS_MAX` também dá 413, com `detalhe: "resolução"`.
-11. **[confirmar] PDF:** só a primeira página nesta fase. O número de páginas vai para o
+11. **PDF:** só a primeira página nesta fase (confirmado na decisão 155). O número de páginas vai para o
     pacote de auditoria.
 
 ### Decisão do documento
@@ -794,3 +794,82 @@ imagens: 0 erro escapado e 0 alucinação aprovada, mas só 1 aprovado. Causas n
      ignora linhas em branco. Descartados: um CSV único com as 40 colunas de todos os
      subtipos (fácil errar a coluna) e planilha .xlsx (dependência nova e conversão para o
      importador).
+
+## 2026-12-18 · Respostas do responsável às decisões em aberto
+
+Respostas à lista de 2026-12-04, aprovadas pelo responsável.
+
+150. **Falha de extração responde 422**, padrão de `HTTP_STATUS_FALHA_EXTRACAO` (o 400 continua
+     possível por configuração).
+151. **Retenção:** `ARTEFATOS_TTL=8h`. Casos em revisão com prazo de 30 dias
+     (`CASOS_REVISAO_TTL=30d`, novo padrão; antes, sem expiração) e acesso só para quem revisa.
+     Os casos já ficam à parte: prefixo próprio no armazenamento de objetos (`revisao/<id_caso>/`,
+     cópia do pacote de auditoria) e tabela própria (`casos_revisao`). A API não expõe casos em
+     revisão; o acesso é por `uv run revisao exportar|importar`, com as credenciais do banco e
+     do S3. Restringir esse prefixo e essa tabela ao papel de revisor é configuração de
+     infraestrutura (política do bucket e permissões do banco), a fazer no ambiente de
+     produção.
+152. **Escopo:** CRNM, DPRNM e comprovante de endereço ficam fora até o Portão 2+3 passar
+     (continuam recusados como hoje). O comprovante de situação cadastral conta como CPF, no
+     subtipo `CPF_COMPROVANTE`, que já existe.
+153. **Nomes do contrato:** ficam os nomes em português do plano até o dono do sistema de
+     destino mandar a lista. O envelope `DocInfo`, com chaves em inglês, do relatório do
+     fornecedor anterior não é adotado.
+154. **Autenticação da API:** uma chave de API para cada sistema que chama o serviço. Desenho e
+     implementação nas decisões seguintes.
+155. **PDF da CTPS com várias páginas:** só a primeira página por enquanto (confirma a decisão 11).
+156. **Contratos manuscritos da CTPS física são informativos** (como já estão na definição dos
+     campos). Resolve o conflito entre a tabela de campos e a seção "Nunca fazer" do plano.
+157. **CBO:** o arquivo é baixado à mão do site do MTE (captcha) e importado com
+     `uv run tabelas cbo --arquivo`.
+158. **Portão 1:** fica registrado que seguir para as Fases 2 e 3 com o Portão 1 "não atingido"
+     (`docs/relatorios/fase-1.md`) foi aceito. O baseline da Fase 1 roda no gabarito real antes
+     da rodada do Portão 2+3.
+
+Continuam esperando o gabarito com volume: quantidade mínima por subtipo e UF, "duas de três
+sem o OCR" (segue em revisão), modelo inicial, PaddleOCR ou serviço em nuvem, calibração das
+sinalizações de captura e providers da Fase 4.
+
+### Autenticação por chave de API (implementação da decisão 154)
+
+159. **Chave no header `X-API-Key`, checada num middleware ASGI puro, o mais externo.** Ele não
+     lê o corpo: sem chave ou com chave inválida, a resposta é 401 antes do 413 e da validação.
+     Fecha por padrão: só `/health` e a documentação (`/openapi.json`, `/docs`, `/redoc`) ficam
+     abertos, e rota nova nasce protegida. O 401 segue o contrato de erro (`NAO_AUTENTICADO`,
+     motivos `CHAVE_API_AUSENTE` e `CHAVE_API_INVALIDA`, ação `CORRIGIR_REQUISICAO`, header
+     `WWW-Authenticate`); o OpenAPI declara o esquema `apiKey`. Header repetido é recusado.
+     Descartados: dependência do FastAPI (roda depois do parse do corpo) e proteger só `/v1`.
+160. **Só o hash da chave fica na configuração.** `API_CHAVES` é `{"<sistema>": "<sha256>"}`,
+     comparado com `hmac.compare_digest`; os valores são `SecretStr`, e erros de configuração
+     não mostram o valor recebido (efeito para todas as configurações). Hash fora do formato ou
+     repetido entre sistemas é recusado. `API_AUTENTICACAO=true` por padrão; ligada e sem chave,
+     tudo fica 401, com aviso no log ao subir. `uv run chave-api gerar --sistema NOME` gera a
+     chave (mostrada uma única vez) e a entrada com o hash; `make setup` cria uma chave
+     `local` em `.chave-api-local` (fora do git) para o `make up`.
+161. **Cada sistema só vê o que criou.** Processamento e tarefa guardam o `sistema` (migração
+     0003, coluna anulável). O `GET /v1/extracoes/{id}` de outro sistema recebe o mesmo 404 de um
+     id desconhecido. O cache por hash da imagem é escopado por sistema (o sistema entra na
+     chave do cache, e o dono é conferido de novo). Registro sem sistema (antigo, ou criado com
+     a autenticação desligada) só casa com sistema nulo: fica invisível para sistemas
+     autenticados até expirar pelo TTL. O `sistema` (nunca a chave) entra no `auditoria.json` e
+     nos logs; recusas geram `autenticacao_recusada` só com motivo e id.
+162. **Troca de chave sem queda e revogação.** `API_CHAVES` aceita, por sistema, um hash ou uma
+     lista de até 2 (`{"erp": ["<sha256 nova>", "<sha256 antiga>"]}`); as duas chaves autenticam
+     como o mesmo sistema e enxergam as mesmas extrações. A comparação passa por todos os
+     hashes de todos os sistemas, sem parar no primeiro; hash repetido em qualquer lugar é
+     recusado e as mensagens citam só a posição (entrada e hash). Procedimento de troca:
+     (1) `uv run chave-api gerar --sistema NOME`; (2) pôr o hash novo junto do antigo, numa
+     lista, e reiniciar todas as instâncias; (3) o sistema que chama passa a usar a chave nova;
+     (4) tirar o hash antigo e reiniciar de novo. Revogação (chave vazada): tirar o hash dela e
+     reiniciar todas as instâncias. Descartado: um hash por sistema (a troca derrubava o
+     chamador até ele trocar do lado dele; um nome de sistema novo deixaria as extrações já
+     enfileiradas no nome antigo e elas dariam 404).
+163. **Documentação do OpenAPI pode exigir a chave.** `API_DOCUMENTACAO_ABERTA` (padrão `true`):
+     com `false`, `/docs`, `/redoc` e `/openapi.json` passam a exigir a chave como as rotas
+     `/v1`, o que reduz o que um desconhecido descobre da API; recomendado em produção. Com
+     `false`, o `/openapi.json` continua disponível para quem manda o `X-API-Key`, como `curl`
+     ou o gerador de cliente de um sistema integrado, e `/docs` e `/redoc` ficam fechados para
+     uso no navegador, que não envia o header ao abrir a página nem quando o Swagger UI busca o
+     `/openapi.json`; a intenção é essa. O `/health` continua sempre aberto. O log
+     `autenticacao_recusada` passa a levar a rota (o caminho, sem a query string), para achar um
+     chamador mal configurado.

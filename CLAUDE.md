@@ -1,153 +1,160 @@
-# Extração e validação de documentos admissionais
+# Extraction and validation of employee-onboarding documents
 
-Serviço HTTP que recebe a imagem (base64) de um documento admissional com o tipo declarado, identifica o subtipo, extrai os campos e valida cada valor dentro do próprio documento, devolvendo campos e status.
+HTTP service that receives the image (base64) of an employee-onboarding document with its declared type, identifies the subtype, extracts the fields and validates each value within the document itself, returning fields and statuses.
 
-- Plano completo, fonte da verdade dos requisitos: `docs/plano.md`
-- Prompt de cada fase: `docs/prompts-por-fase.md`
-- Decisões tomadas durante o desenvolvimento: `docs/decisoes.md`
-- Relatórios de fase e de portão: `docs/relatorios/`
-- Estado de hoje (fase, portões, bloqueios e próximo passo): `docs/ESTADO.md`, até 30 linhas. Leia antes de qualquer tarefa.
+- Full plan, the source of truth for requirements: `docs/plano.md`
+- Prompt for each phase: `docs/prompts-por-fase.md`
+- Decisions made during development: `docs/decisoes.md`
+- Phase and gate reports: `docs/relatorios/`
+- Today's status (phase, gates, blockers and next step): `docs/STATUS.md`, at most 30 lines. Read it before any task.
+- Short summary for any coding agent: `AGENTS.md`. This file holds the full rules; when a command or rule changes here, update `AGENTS.md` in the same commit.
 
-**O que guia todas as decisões:** nos campos críticos, quase zerar o erro que escapa, mesmo que isso mande mais casos para revisão. Um valor inventado e aprovado é o pior resultado possível; um caso a mais em revisão é aceitável.
+**What drives every decision:** on critical fields, drive the escaped error close to zero, even if that sends more cases to review. An invented value that gets approved is the worst possible outcome; one more case in review is acceptable.
 
-**Fora do escopo** (não implemente, nem "de brinde"): captura da imagem, biometria e comparação de face, cruzamento entre documentos (é da etapa de matching), consultas a bases externas como a situação do CPF na Receita.
+**Out of scope** (do not implement, not even "as a bonus"): image capture, biometrics and face matching, cross-checking between documents (that belongs to the matching stage), lookups in external databases such as the CPF status at the Federal Revenue Service (Receita Federal).
 
-## Invariantes — nunca violar
+## Invariants — never violate
 
-1. Nenhum campo crítico é aprovado sem três condições: leitura do VLM com `LEGIVEL`, ancoragem no segundo leitor (OCR clássico) e validação sem falha no motor de regras. Campo manuscrito crítico exige duas leituras de modelos diferentes concordando; sem isso, revisão.
-2. O VLM transcreve, o OCR confirma e o código decide. Normalização, validação e status são código determinístico, nunca saída de modelo.
-3. Nunca devolver ao modelo o erro do validador pedindo correção: isso fabrica um número que passa no dígito verificador.
-4. Nunca corrigir dígitos a partir do dígito verificador.
-5. A releitura dirigida nunca informa ao modelo o valor esperado nem as leituras anteriores. No máximo uma releitura por campo.
-6. Schemas enviados ao VLM: sem `pattern`, `format` ou `enum` nos campos de valor; toda lista fechada tem a saída `NAO_IDENTIFICADO`; nenhum campo de raciocínio dentro do JSON.
-7. Prompts sem exemplos com dados realistas.
-8. O núcleo não conhece providers: só `app/providers/<provider>/` importa SDK de provider. Regras, schemas e decisão não dependem de provider.
-9. Tudo roda em CPU. Nenhuma dependência que exija GPU.
-10. Logs, mensagens de erro e relatórios sem dados pessoais: CPF, nomes e datas mascarados; só ids.
-11. Testes nunca chamam provider real nem usam documentos ou dados pessoais reais. Fixtures com dados sintéticos (CPF gerado, imagens sintéticas) e respostas de provider gravadas. Chamadas reais só em testes marcados (`@pytest.mark.provider_real`) e no avaliador.
-12. Nenhuma troca de provider, modelo, prompt ou regra entra se piorar o erro escapado no gabarito. A partição holdout do gabarito nunca é usada para ajustar nada.
+1. No critical field is approved without three conditions: a VLM read with `LEGIVEL`, anchoring in the second reader (classic OCR) and validation with no failure in the rule engine. A handwritten critical field requires two reads from different models that agree; without that, review.
+2. The VLM transcribes, the OCR confirms and the code decides. Normalisation, validation and status are deterministic code, never model output.
+3. Never send the validator's error back to the model asking for a correction: that fabricates a number that passes the check digit.
+4. Never correct digits from the check digit.
+5. The targeted re-read never tells the model the expected value or the previous reads. At most one re-read per field.
+6. Schemas sent to the VLM: no `pattern`, `format` or `enum` on value fields; every closed list has the `NAO_IDENTIFICADO` option; no reasoning field inside the JSON.
+7. Prompts without examples containing realistic data.
+8. The core knows no providers: only `app/providers/<provider>/` imports a provider SDK. Rules, schemas and decision do not depend on a provider.
+9. Everything runs on CPU. No dependency that requires a GPU.
+10. Logs, error messages and reports without personal data: CPF, names and dates masked; only ids.
+11. Tests never call a real provider nor use real documents or real personal data. Fixtures with synthetic data (generated CPF, synthetic images) and recorded provider responses. Real calls only in marked tests (`@pytest.mark.provider_real`) and in the evaluator.
+12. No change of provider, model, prompt or rule goes in if it worsens the escaped error on the ground truth. The holdout partition of the ground truth is never used to tune anything.
 
-## Arquitetura
+## Architecture
 
 ```
 POST /v1/extracoes
-  → pré-processamento (CPU) ───── reprovada ─────→ 422 com motivo
-  → leitura visual (VLM)  ∥  leitura de texto (OCR clássico)
-  → ancoragem + dígitos verificadores ── falhou ──→ releitura dirigida (recorte + modelo de escalada)
-  → motor de regras
-  → decisão: APROVADO | REVISAO | 422
-  → resposta 200 + pacote de auditoria (com TTL) + caso em revisão (quando houver)
+  → preprocessing (CPU) ──────── rejected ───────→ 422 with reason
+  → visual read (VLM)  ∥  text read (classic OCR)
+  → anchoring + check digits ── failed ──→ targeted re-read (crop + escalation model)
+  → rule engine
+  → decision: APROVADO | REVISAO | 422
+  → 200 response + audit package (with TTL) + review case (when there is one)
 ```
 
-O mesmo fluxo roda em produção e no avaliador sobre o gabarito. A esteira é uma função independente do FastAPI. Em produção ela roda no modo assíncrono: `POST /v1/extracoes/assincronas` responde 202 e enfileira (Postgres), o `trabalhador` processa com concorrência igual às instâncias do OCR, e `GET /v1/extracoes/{id}` devolve o resultado. O `POST /v1/extracoes` síncrono existe para uso local e fica desligado por padrão (`EXTRACAO_SINCRONA`).
+The same flow runs in production and in the evaluator over the ground truth. The pipeline is a function independent of FastAPI. In production it runs in asynchronous mode: `POST /v1/extracoes/assincronas` answers 202 and enqueues (Postgres), the `trabalhador` (worker) processes with concurrency equal to the OCR instances, and `GET /v1/extracoes/{id}` returns the result. The synchronous `POST /v1/extracoes` exists for local use and is off by default (`EXTRACAO_SINCRONA`).
 
-Cada provider é um adaptador trocado por configuração, atrás de três interfaces (`Protocol`) em `app/providers/interfaces.py`:
+Each provider is an adapter swapped by configuration, behind three interfaces (`Protocol`) in `app/providers/interfaces.py`:
 
-| Interface | Entrega | Adaptador inicial |
+| Interface | Delivers | Initial adapter |
 |---|---|---|
-| `LeitorVisual` | subtipo, UF, modelo, lado e transcrição dos campos no schema do subtipo | OpenAI |
-| `LeitorTexto` | palavras com caixa, confiança e id | PaddleOCR em CPU |
-| `Localizador` | caixa de cada campo, para recortar e reler | caixas do OCR clássico |
+| `LeitorVisual` | subtype, UF, model, side and transcription of the fields in the subtype's schema | OpenAI |
+| `LeitorTexto` | words with box, confidence and id | PaddleOCR on CPU |
+| `Localizador` | box of each field, to crop and re-read | boxes from the classic OCR |
 
-Layout proposto:
+Proposed layout:
 
 ```
 app/
-  api/            rotas FastAPI, modelos do contrato, mapeamento de erros para HTTP
+  api/            FastAPI routes, contract models, mapping of errors to HTTP
   core/           pipeline.py, ancoragem.py, releitura.py, decisao.py
-  preprocess/     decodificação, PDF/HEIC, orientação, recorte, métricas de qualidade
-  providers/      interfaces.py, openai/, paddleocr/, fake/ (determinístico, para testes)
-  schemas/        definição declarativa dos campos por subtipo → schemas JSON
-  prompts/        prompts versionados (o hash entra em versao_pipeline)
-  regras/         motor de regras; tabelas/ com IBGE, órgãos emissores e CBO
-  armazenamento/  Postgres (metadados), S3 (artefatos), TTL e limpeza
-  config.py       pydantic-settings lendo .env
-  logs.py         logs estruturados com mascaramento de dados pessoais
-  servico.py      cache → esteira → resposta → auditoria (fora do FastAPI)
-  montagem.py     raiz de composição (configuração → providers → esteira)
-avaliacao/        CLI do avaliador, gabarito, partição, estratificação, campo apagado, métricas e relatórios
+  preprocess/     decoding, PDF/HEIC, orientation, cropping, quality metrics
+  providers/      interfaces.py, openai/, paddleocr/, fake/ (deterministic, for tests)
+  schemas/        declarative definition of the fields per subtype → JSON schemas
+  prompts/        versioned prompts (the hash goes into versao_pipeline)
+  regras/         rule engine; tabelas/ with IBGE, issuing bodies and CBO
+  armazenamento/  Postgres (metadata), S3 (artefacts), TTL and cleanup
+  config.py       pydantic-settings reading .env
+  logs.py         structured logs with masking of personal data
+  servico.py      cache → pipeline → response → audit (outside FastAPI)
+  montagem.py     composition root (configuration → providers → pipeline)
+avaliacao/        evaluator CLI, ground truth, split, stratification, erased field, metrics and reports
 tests/
 docs/
 ```
 
 ## Stack
 
-Do plano: Python, FastAPI, Pydantic, OpenCV, Pillow, PyMuPDF, PaddleOCR, validate-docbr, PostgreSQL, armazenamento compatível com S3, contêineres Docker escalando horizontalmente.
+From the plan: Python, FastAPI, Pydantic, OpenCV, Pillow, PyMuPDF, PaddleOCR, validate-docbr, PostgreSQL, S3-compatible storage, Docker containers scaling horizontally.
 
-Adotado (ver `docs/decisoes.md`): Python 3.12, uv, pydantic-settings, SQLAlchemy 2 + Alembic, structlog, pypdfium2 (no lugar do PyMuPDF, AGPL), pillow-heif (HEIC), RustFS como S3 local (a imagem do MinIO saiu do Docker Hub), pytest, moto, ruff, mypy; na Fase 1, OpenCV (pré-processamento) e o SDK `openai` 3.x (Responses API); na Fase 2, PaddleOCR 3.x + PaddlePaddle 3.x em CPU (extra `ocr`), o que troca o `opencv-python-headless` pelo `opencv-contrib-python` exigido pelo PaddleX; na Fase 3, validate-docbr 2.0.1 (dígitos verificadores).
+Adopted (see `docs/decisoes.md`): Python 3.12, uv, pydantic-settings, SQLAlchemy 2 + Alembic, structlog, pypdfium2 (instead of PyMuPDF, which is AGPL), pillow-heif (HEIC), RustFS as local S3 (the MinIO image left Docker Hub), pytest, moto, ruff, mypy; in Phase 1, OpenCV (preprocessing) and the `openai` 3.x SDK (Responses API); in Phase 2, PaddleOCR 3.x + PaddlePaddle 3.x on CPU (`ocr` extra), which swaps `opencv-python-headless` for the `opencv-contrib-python` required by PaddleX; in Phase 3, validate-docbr 2.0.1 (check digits).
 
-## Convenções
+## Conventions
 
-- Nomes do contrato e do domínio em português, idênticos aos do plano (`tipo_documento`, `status_leitura`, `versao_pipeline`…).
-- Toda configuração passa por `app/config.py`. Limiares, preços por modelo, câmbio, nomes de modelo e limites de concorrência são configuração, nunca constantes no código.
-- Os campos de cada subtipo vêm de uma única definição declarativa (nome, crítico ou informativo, rótulos esperados, impresso ou manuscrito, tipo do valor, normalizador). Schema, decisão e avaliação leem dela.
-- Toda regra tem id, versão, vigência, fonte e testes nas fronteiras.
-- `versao_pipeline` identifica provider, modelo, hash do prompt, versão dos schemas e versão das regras: qualquer resultado precisa ser reproduzível a partir dele.
+- Contract and domain names in Portuguese, identical to the plan (`tipo_documento`, `status_leitura`, `versao_pipeline`…). This covers code identifiers, JSON fields, enum values, endpoints and module names. Do not translate or rename them: the plan is the contract the integration was specified against, the names are pinned by `docs/openapi.json` and the contract test, and the ground-truth files and evaluation reports use the same names.
+- Everything else is written in English: documentation, comments, commit messages and PR text. Portuguese prose that already exists (most of `docs/`, older comments) may stay until someone translates it on purpose; do not mix bulk translation into functional changes.
+- All configuration goes through `app/config.py`. Thresholds, prices per model, exchange rate, model names and concurrency limits are configuration, never constants in the code.
+- The fields of each subtype come from a single declarative definition (name, critical or informative, expected labels, printed or handwritten, value type, normaliser). Schema, decision and evaluation read from it.
+- Every rule has an id, version, validity period, source and tests at the boundaries.
+- `versao_pipeline` identifies provider, model, prompt hash, schema version and rule version: any result must be reproducible from it.
 
-## Como trabalhar
+## How to work
 
-- O projeto anda em fases com portões (`docs/prompts-por-fase.md`). Não comece a fase seguinte sem eu aprovar o portão.
-- Antes de codar: leia o trecho do plano indicado na fase, proponha um plano curto (arquivos, decisões, riscos, dúvidas) e espere aprovação.
-- APIs e bibliotecas externas mudam. Antes de usar OpenAI, PaddleOCR, validate-docbr ou qualquer SDK, confira a documentação atual e a versão instalada; não confie em memória. Sem acesso para conferir, pergunte.
-- Requisito ambíguo ou ausente no plano: pergunte. Toda decisão tomada vai para `docs/decisoes.md` (data, decisão, motivo, alternativa descartada).
-- Commits pequenos, uma entrega por commit, com testes, lint e tipos passando.
-- Ao fim de cada fase: `docs/relatorios/fase-N.md` com o que foi entregue, métricas do portão, desvios do plano e pendências. Depois pare.
-- Quando o estado mudar (fase entregue, portão aprovado ou não, bloqueio novo), atualize `docs/ESTADO.md` no mesmo commit.
-- Nunca grave dado pessoal real em arquivo versionado: nem em testes, nem em relatórios, nem em `docs/`. Documentos reais e o gabarito real ficam fora do git, em `gabarito/`; nos relatórios, só ids.
-- O CI (`.github/workflows/ci.yml`) roda `make lint` e `make test`; não faça commit com ele vermelho.
+- The project moves in phases with gates (`docs/prompts-por-fase.md`). Do not start the next phase until I approve the gate.
+- Before coding: read the part of the plan named in the phase, propose a short plan (files, decisions, risks, questions) and wait for approval.
+- External APIs and libraries change. Before using OpenAI, PaddleOCR, validate-docbr or any SDK, check the current documentation and the installed version; do not trust memory. Without access to check, ask.
+- Requirement ambiguous or missing from the plan: ask. Every decision made goes into `docs/decisoes.md` (date, decision, reason, discarded alternative).
+- One branch per task and a pull request for it. Never push to `main` and never merge: the owner merges.
+- Small commits, one deliverable per commit, with tests, lint and types passing. Commit messages in English, Conventional Commits: `type(scope): summary` (for example `fix(ancoragem): ...`, `docs: ...`).
+- At the end of each phase: `docs/relatorios/fase-N.md` with what was delivered, gate metrics, deviations from the plan and pending items. Then stop.
+- When the status changes (phase delivered, gate approved or not, new blocker), update `docs/STATUS.md` in the same commit.
+- Never write real personal data to a versioned file: not in tests, not in reports, not in `docs/`. Real documents and the real ground truth stay outside git, in `gabarito/`; in reports, only ids.
+- Never name the client company the project was built for, in any file, commit or PR.
+- CI (`.github/workflows/ci.yml`) runs `make lint` and `make test`; do not commit with it red. A task is done when CI is green.
 
-## Comandos
+## Commands
 
-Atualize esta seção à medida que os comandos existirem.
+Update this section as commands come to exist.
 
-- `make setup`: dependências, `.env` a partir do `.env.example` e gabarito sintético de demonstração
-- `make up` / `make down`: api, trabalhador, postgres, s3 (RustFS) e o job de limpeza via Docker Compose; o serviço `preparar` aplica as migrações e configura o bucket
-- `uv run trabalhador`: processa a fila do modo assíncrono (escala com mais containers)
-- `make setup` instala o extra `ocr` (PaddleOCR); os pesos vêm do Hugging Face no primeiro uso, ou já estão na imagem Docker
-- `make test`: testes sem dependências externas (fakes, SQLite, S3 simulado com moto)
-- `make test-ocr`: o teste que roda o PaddleOCR de verdade (marcador `ocr_real`)
-- `make test-integracao`: testes contra o postgres e o s3 do compose
-- `make lint`: ruff, formatação e mypy
-- `make openapi`: regenera `docs/openapi.json`; o teste de contrato falha se ele divergir
-- `make avaliar CONFIG=<arquivo> PARTICAO=ajuste MODO=padrao|flex|batch`: o padrão roda o gabarito sintético com os fakes; rodadas OpenAI em `avaliacao/configs/openai-*.toml`
-- `make comparar RELATORIOS="<a>/relatorio.json <b>/relatorio.json"`: rodadas lado a lado (desenho, modelo, esforço)
-- `uv run portao --ajuste <relatorio.json> [--holdout <relatorio.json>] [--baseline <relatorio.json> ...] --saida <arquivo.md>`: rascunho do relatório do Portão 2+3 a partir das rodadas (só lê os JSON)
-- `uv run gabarito {sintetico,modelo,importar-csv,particionar,validar,estratificar,apagar-campos}`: ver `docs/gabarito.md`; modelos para preencher e instruções em `docs/modelo-gabarito/`
-- `uv run limpeza [--loop]`: job de limpeza do TTL
-- `uv run medir-ocr --imagens <dir> [--limite N]`: tempo e memória do PaddleOCR por imagem (rodar no container)
-- `uv run revisao exportar|importar`: casos em revisão para conferência humana e de volta ao gabarito (ver `docs/gabarito.md`)
-- `uv run tabelas municipios [--arquivo]` / `uv run tabelas cbo --arquivo`: atualiza as tabelas das regras (`app/regras/tabelas/fontes.toml`)
+- `make setup`: dependencies, `.env` from `.env.example`, the local API key and the synthetic demo ground truth
+- `make up` / `make down`: api, worker, postgres, s3 (RustFS) and the cleanup job via Docker Compose; the `preparar` service applies the migrations and configures the bucket
+- `uv run trabalhador`: processes the queue of the asynchronous mode (scales with more containers)
+- `make setup` installs the `ocr` extra (PaddleOCR); the weights come from Hugging Face on first use, or are already in the Docker image
+- `make test`: tests without external dependencies (fakes, SQLite, S3 mocked with moto)
+- `make test-ocr`: the test that runs PaddleOCR for real (marker `ocr_real`)
+- `make test-integracao`: tests against the postgres and the s3 from compose
+- `make lint`: ruff, formatting and mypy
+- `make openapi`: regenerates `docs/openapi.json`; the contract test fails if it diverges
+- `make avaliar CONFIG=<file> PARTICAO=ajuste MODO=padrao|flex|batch`: the default runs the synthetic ground truth with the fakes; OpenAI runs in `avaliacao/configs/openai-*.toml`
+- `make comparar RELATORIOS="<a>/relatorio.json <b>/relatorio.json"`: runs side by side (design, model, effort)
+- `uv run portao --ajuste <relatorio.json> [--holdout <relatorio.json>] [--baseline <relatorio.json> ...] --saida <file.md>`: draft of the Gate 2+3 report from the runs (only reads the JSON)
+- `uv run gabarito {sintetico,modelo,importar-csv,particionar,validar,estratificar,apagar-campos}`: see `docs/gabarito.md`; templates to fill in and instructions in `docs/modelo-gabarito/`
+- `uv run limpeza [--loop]`: TTL cleanup job
+- `uv run medir-ocr --imagens <dir> [--limite N]`: PaddleOCR time and memory per image (run in the container)
+- `uv run revisao exportar|importar`: review cases out for human checking and back into the ground truth (see `docs/gabarito.md`)
+- `uv run tabelas municipios [--arquivo]` / `uv run tabelas cbo --arquivo`: updates the rule tables (`app/regras/tabelas/fontes.toml`)
+- `uv run chave-api gerar --sistema NAME`: API key for a system that calls the service (header `X-API-Key`); shows the key only once, plus the entry with the hash for `API_CHAVES`. `make setup` runs `uv run chave-api local`, which creates the key of the `local` system in `.chave-api-local` (outside git) if `.env` has none
 
-## Decisões em aberto — não decidir sozinho
+## Open decisions — do not decide alone
 
-Do plano:
-- Nomes exatos do enum `tipo_documento` e dos campos que o sistema de destino usa: [A PREENCHER]
-- Código HTTP para falha de extração: 422 (sugerido) ou 400; fica configurável em `HTTP_STATUS_FALHA_EXTRACAO`.
-- ~~Tempo máximo de resposta aceito pelo chamador, que define se o modo assíncrono entra já~~: resolvido em 2026-11-12, o modo assíncrono entra já (decisão 88).
-- Modelo inicial: gpt-6.1-terra, a confirmar pelo baseline.
-- Leitor de texto: PaddleOCR em CPU ou serviço em nuvem, decidido pela taxa de ancoragem no gabarito.
-- TTL padrão dos artefatos e quem acessa os casos em revisão.
-- Tamanho do gabarito e quantidade mínima de exemplos por subtipo e UF.
+From the plan:
+- ~~Exact names of the `tipo_documento` enum and of the fields the destination system uses~~: resolved on 2026-12-18, the plan's Portuguese names stay until the owner of the destination system sends the list (decision 153).
+- ~~HTTP code for extraction failure~~: resolved on 2026-12-18, 422, configurable in `HTTP_STATUS_FALHA_EXTRACAO` (decision 150).
+- ~~Maximum response time accepted by the caller, which decides whether the asynchronous mode goes in now~~: resolved on 2026-11-12, the asynchronous mode goes in now (decision 88).
+- Initial model: gpt-6.1-terra, to be confirmed by the baseline.
+- Text reader: PaddleOCR on CPU or a cloud service, decided by the anchoring rate on the ground truth.
+- ~~Default TTL of the artefacts and who accesses the review cases~~: resolved on 2026-12-18, artefacts 8h; review cases 30 days, accessed only by reviewers (decision 151).
+- Size of the ground truth and minimum number of examples per subtype and UF.
 
-Levantadas na preparação do repositório:
-- Onde está o gabarito e em que formato: CSV do importador (`docs/exemplos/exemplo-gabarito/`) + imagens, fora do git em `gabarito/`; primeiro lote com 6 imagens em 2026-11-28 (decisões 129 a 133). Falta volume: cerca de 1.400 a 2.000 documentos para o portão, conforme a taxa de críticos aprovados por documento (ver `docs/exemplos/exemplo-gabarito/README.md`).
-- ~~`NAO_VERIFICAVEL` em campo crítico bloqueia o `APROVADO`?~~: resolvido em 2026-11-12, bloqueia (configurável); todo RG fora de SP vai para revisão (decisão 101).
-- Contratos manuscritos da CTPS física: a tabela de campos os trata como informativos, mas a seção "Nunca fazer" os chama de campo manuscrito crítico.
-- ~~Campo crítico `AUSENTE`: 422 ou revisão?~~: resolvido em 2026-11-12, revisão, configurável em `CRITICO_AUSENTE` (decisão 101).
-- Na releitura, "duas de três leituras concordam" sem o OCR entre elas (VLM principal + escalada) basta para aprovar? O padrão adotado é não: o campo fica em revisão, para respeitar "nenhum valor aprovado sem aparecer nas duas leituras".
-- PDF com várias páginas (CTPS): quais páginas processar e como juntar os campos.
-- Autenticação da API: o plano não define.
-- ~~PyMuPDF é AGPL~~: resolvido na Fase 0 com pypdfium2.
+Raised while preparing the repository:
+- Where the ground truth is and in what format: importer CSV (`docs/exemplos/exemplo-gabarito/`) + images, outside git in `gabarito/`; first batch with 6 images on 2026-11-28 (decisions 129 to 133). Volume is missing: about 1,400 to 2,000 documents for the gate, depending on the rate of approved critical fields per document (see `docs/exemplos/exemplo-gabarito/README.md`).
+- ~~Does `NAO_VERIFICAVEL` on a critical field block `APROVADO`?~~: resolved on 2026-11-12, it blocks (configurable); every RG outside SP goes to review (decision 101).
+- ~~Handwritten contracts in the paper CTPS: critical or informative?~~: resolved on 2026-12-18, informative (decision 156).
+- ~~Critical field `AUSENTE`: 422 or review?~~: resolved on 2026-11-12, review, configurable in `CRITICO_AUSENTE` (decision 101).
+- In the re-read, is "two of three reads agree" without the OCR among them (main VLM + escalation) enough to approve? The adopted default is no: the field stays in review, to respect "no value approved without appearing in both reads".
+- ~~Multi-page PDF (CTPS)~~: resolved on 2026-12-18, only the first page for now (decisions 11 and 155).
+- ~~API authentication~~: resolved on 2026-12-18, one API key for each system that calls the service (decision 154).
+- ~~PyMuPDF is AGPL~~: resolved in Phase 0 with pypdfium2.
+- ~~Scope of CRNM/DPRNM, proof of address and proof of registration status~~: resolved on 2026-12-18, CRNM/DPRNM and proof of address are out until Gate 2+3; proof of registration status is `CPF_COMPROVANTE` (decision 152).
+- Depend on the ground truth with volume: minimum number per subtype and UF, "two of three without the OCR", initial model, PaddleOCR or cloud, calibration of the capture flags and the Phase 4 providers (decision 158 records that Gate 1 "not reached" was accepted and that the Phase 1 baseline runs before the Gate 2+3 round).
 
-## Trama (plugin trama-agent)
+## Trama (trama-agent plugin)
 
-Este repositório adotou a Trama em modo `ADOPTION` (`.trama/config.toml`). Com o plugin `trama-agent`, a skill de entrada `using-trama` entra no início de cada sessão, lê o estado e chama a skill da etapa.
+This repository adopted Trama in `ADOPTION` mode (`.trama/config.toml`). With the `trama-agent` plugin, the `using-trama` entry skill runs at the start of every session, reads the status and calls the skill for the current stage.
 
-- **Instalar:** ao confiar na pasta, o Claude Code oferece o plugin declarado em `.claude/settings.json`. À mão: `/plugin marketplace add Ryan-R-C/trama#trama-agent-v0.1.0` (o mesmo ref do `.claude/settings.json`; com outro, o Claude Code recusa) e `/plugin install trama-agent@trama`. As skills chamam `uv run trama`, então o CLI precisa estar no PATH: `uv tool install "git+https://github.com/Ryan-R-C/trama@trama-agent-v0.1.0#subdirectory=tools/trama"`, na mesma versão do plugin. Só funciona depois do merge dos PRs #29 e #30 do trama e da tag `trama-agent-v0.1.0`, que fixa a versão do plugin.
-- **Portões:** só o dono digita `/trama-agent:approve spec docs/spec/02-rules.md` e `/trama-agent:approve plan <plano>`. Nenhuma sessão roda `trama approve` nem edita `.trama/approvals/`.
-- **Fontes:** regras em `CLAUDE.md`, `docs/decisoes.md`, `docs/plano.md`, indexadas com hash em `docs/spec/02-rules.md`. Plano: `docs/plano.md` (fases e portões), com o estado em `docs/ESTADO.md`. Mudou uma regra? Atualize o hash no mesmo commit; isso reabre o portão da spec.
-- **Plano:** quando a Trama chamar `trama-agent:plan`, converta só o próximo pedaço do plano do projeto em tarefas de `docs/plans/`. Não replaneje o projeto.
-- **Implementar:** uma tarefa, ou um cartão em Approved ou In Progress, se implementa com a seção "Como trabalhar" do `CLAUDE.md`: uma tarefa por branch, teste primeiro, PR sem merge. Nenhuma fase começa antes do portão anterior aprovado. Não use `trama-agent:implement`, que gera esqueletos em Python no formato do scaffold da Trama.
-- **Arquitetura:** o ADR `docs/adr/0001` aponta para as decisões que já existem; não chame `trama-agent:architecture` para redesenhar.
-- **Sem o CLI:** se `uv run trama` falhar (CLI não instalado), siga este `CLAUDE.md` como antes e avise o dono. Não trate nenhum portão como aprovado.
-- **Revisar:** `make lint` e `make test`; decisão em aberto para o trabalho e vira pergunta; depois, `trama-agent:review <ID>` grava `docs/reviews/<ID>.md`.
+- **Install:** when you trust the folder, Claude Code offers the plugin declared in `.claude/settings.json`. By hand: `/plugin marketplace add Ryan-R-C/trama#trama-agent-v0.1.0` (the same ref as in `.claude/settings.json`; Claude Code refuses another one) and `/plugin install trama-agent@trama`. The skills call `uv run trama`, so the CLI must be on the PATH: `uv tool install "git+https://github.com/Ryan-R-C/trama@trama-agent-v0.1.0#subdirectory=tools/trama"`, at the same version as the plugin. It only works after Trama PRs #29 and #30 are merged and the `trama-agent-v0.1.0` tag exists, which pins the plugin version.
+- **Gates:** only the owner types `/trama-agent:approve spec docs/spec/02-rules.md` and `/trama-agent:approve plan <plan>`. No session runs `trama approve` or edits `.trama/approvals/`.
+- **Sources:** rules in `CLAUDE.md`, `docs/decisoes.md` and `docs/plano.md`, indexed with their hashes in `docs/spec/02-rules.md`. Plan: `docs/plano.md` (phases and gates), with the status in `docs/STATUS.md`. Changed a rule? Update its hash in the same commit; that reopens the spec gate.
+- **Plan:** when Trama calls `trama-agent:plan`, turn only the next piece of the project plan into tasks in `docs/plans/`. Do not replan the project.
+- **Implement:** a task, or a card in Approved or In Progress, is implemented following "How to work" in this file: one task per branch, test first, PR without merge. No phase starts before the previous gate is approved. Do not use `trama-agent:implement`, which generates Python skeletons in the Trama scaffold format.
+- **Architecture:** ADR `docs/adr/0001` points to the decisions that already exist; do not call `trama-agent:architecture` to redesign.
+- **Without the CLI:** if `uv run trama` fails (CLI not installed), follow this `CLAUDE.md` as before and tell the owner. Do not treat any gate as approved.
+- **Review:** `make lint` and `make test`; an open decision stops the work and becomes a question; then `trama-agent:review <ID>` writes `docs/reviews/<ID>.md`.

@@ -6,6 +6,7 @@
       "Read(.env.local)",
       "Read(.env.*.local)",
       "Read(.env.production)",
+      "Read(.chave-api-local)",
       "Bash(uv run trama approve *)",
       "Bash(trama approve *)",
       "Bash(uv tool run trama approve *)",

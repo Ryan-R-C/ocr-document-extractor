@@ -19,7 +19,10 @@ import signal
 import socket
 from datetime import UTC, datetime, timedelta
 
+import structlog
+
 from app.armazenamento.fila import utc
+from app.armazenamento.modelos import TarefaExtracao
 from app.config import Settings, obter_settings
 from app.logs import configurar_logs, obter_logger
 from app.servico import ServicoExtracao
@@ -44,11 +47,18 @@ class Trabalhador:
         )
         if tarefa is None:
             return False
+        # Os logs da tarefa levam o sistema que a criou (só o nome, como na API).
+        with structlog.contextvars.bound_contextvars(sistema=tarefa.sistema):
+            await self._executar(tarefa)
+        return True
+
+    async def _executar(self, tarefa: TarefaExtracao) -> None:
+        fila, settings = self.servico.fila, self.settings
         if tarefa.tentativas > settings.fila_tentativas_max:
             # Reservada de novo depois de reservas vencidas: o processo caiu nela outras
             # vezes. Encerra com erro interno em vez de derrubar o próximo trabalhador.
             await self.servico._concluir_tarefa_com_erro(tarefa.id, "tentativas_esgotadas")
-            return True
+            return
         inicio = datetime.now(UTC)
         try:
             desfecho = await self.servico.processar_tarefa(tarefa)
@@ -60,7 +70,7 @@ class Trabalhador:
                 datetime.now(UTC) + timedelta(seconds=min(espera, settings.fila_espera_max_s)),
             )
             log.error("tarefa_falhou", id_processamento=tarefa.id, erro=type(erro).__name__)
-            return True
+            return
         log.info(
             "tarefa_processada",
             id_processamento=tarefa.id,
@@ -69,7 +79,6 @@ class Trabalhador:
             espera_fila_ms=round((inicio - utc(tarefa.criado_em)).total_seconds() * 1000, 1),
             processamento_ms=round((datetime.now(UTC) - inicio).total_seconds() * 1000, 1),
         )
-        return True
 
     async def rodar(self, parar: asyncio.Event) -> None:
         concorrencia = self.settings.concorrencia_trabalhador

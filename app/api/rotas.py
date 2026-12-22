@@ -1,4 +1,8 @@
-"""Rotas HTTP. Toda resposta de erro traz `id_processamento`."""
+"""Rotas HTTP. Toda resposta de erro traz `id_processamento`.
+
+A chave de API é conferida antes, no middleware (`app/api/autenticacao.py`); aqui chega só o
+nome do sistema autenticado, que escopa o resultado e o cache.
+"""
 
 from __future__ import annotations
 
@@ -45,6 +49,12 @@ def id_da_requisicao(request: Request) -> str:
     return str(atual)
 
 
+def sistema_da_requisicao(request: Request) -> str | None:
+    """Sistema autenticado pela chave; None só com API_AUTENTICACAO=false."""
+    sistema = getattr(request.state, "sistema", None)
+    return str(sistema) if sistema is not None else None
+
+
 @router.post(
     "/v1/extracoes",
     response_model=RespostaExtracao,
@@ -67,7 +77,9 @@ async def extrair(requisicao: RequisicaoExtracao, request: Request) -> JSONRespo
         )
         return JSONResponse(status_code=404, content=corpo)
     servico = request.app.state.servico
-    resultado = await servico.processar(requisicao, id_da_requisicao(request))
+    resultado = await servico.processar(
+        requisicao, id_da_requisicao(request), sistema=sistema_da_requisicao(request)
+    )
     return JSONResponse(status_code=resultado.http_status, content=resultado.corpo)
 
 
@@ -86,7 +98,9 @@ async def extrair(requisicao: RequisicaoExtracao, request: Request) -> JSONRespo
 )
 async def extrair_assincrono(requisicao: RequisicaoExtracao, request: Request) -> JSONResponse:
     servico = request.app.state.servico
-    resultado = await servico.enfileirar(requisicao, id_da_requisicao(request))
+    resultado = await servico.enfileirar(
+        requisicao, id_da_requisicao(request), sistema=sistema_da_requisicao(request)
+    )
     return JSONResponse(
         status_code=resultado.http_status, content=resultado.corpo, headers=resultado.headers
     )
@@ -97,16 +111,22 @@ async def extrair_assincrono(requisicao: RequisicaoExtracao, request: Request) -
     response_model=RespostaExtracao,
     responses={
         202: {"model": RespostaAceita, "description": "Ainda na fila ou em processamento"},
-        404: {**_ERRO, "description": "Id desconhecido ou resultado expirado (TTL)"},
+        404: {
+            **_ERRO,
+            "description": "Id desconhecido, de outro sistema ou resultado expirado (TTL)",
+        },
         **{k: v for k, v in RESPOSTAS_EXTRACAO.items() if k not in (400, 413)},
     },
     summary="Consulta uma extração assíncrona",
-    description="Concluída, devolve o mesmo corpo e o mesmo código HTTP do modo síncrono.",
+    description="Concluída, devolve o mesmo corpo e o mesmo código HTTP do modo síncrono. "
+    "Só o sistema que criou a extração a enxerga; para os outros, 404 como id desconhecido.",
 )
 async def consultar(id_processamento: str, request: Request) -> JSONResponse:
     request.state.id_processamento = id_processamento[:36]
     servico = request.app.state.servico
-    resultado = await servico.consultar(id_processamento[:36])
+    resultado = await servico.consultar(
+        id_processamento[:36], sistema=sistema_da_requisicao(request)
+    )
     return JSONResponse(
         status_code=resultado.http_status, content=resultado.corpo, headers=resultado.headers
     )
