@@ -136,6 +136,10 @@ def _abrir_pdf(arquivo: ArquivoRecebido, settings: Settings) -> tuple[Image.Imag
 def _abrir_imagem(arquivo: ArquivoRecebido, settings: Settings) -> Image.Image:
     try:
         imagem = Image.open(io.BytesIO(arquivo.conteudo))
+    except Image.DecompressionBombError:
+        # Pillow refuses at open() a header that declares more than twice its own pixel
+        # limit, before the check below can run: same answer as the resolution limit.
+        raise FalhaArquivoGrande.de(MotivoErro.ARQUIVO_GRANDE_DEMAIS, detalhe="resolução") from None
     except (UnidentifiedImageError, OSError, ValueError):
         raise FalhaRequisicao.de(
             MotivoErro.FORMATO_NAO_SUPORTADO, detalhe="imagem não pôde ser decodificada"
