@@ -46,6 +46,13 @@ def _sem_dados_pessoais(texto: str) -> None:
         "rg 12.345.678-X",
         "cnpj 12.ABC.345/01DE-35",
         "matrícula 12345678901234567890123456789012",
+        # Printed with spaces instead of punctuation.
+        f"cpf {CPF_DIGITOS[:3]} {CPF_DIGITOS[3:6]} {CPF_DIGITOS[6:9]} {CPF_DIGITOS[9:]} lido",
+        "nascido em 12 03 1990",
+        "rg 12 345 678 X",
+        "pis 120.12345.67-8",
+        "cns 700 0000 0000 0000",
+        "título 0000 0000 0000",
     ],
 )
 def test_mascara_padroes(texto: str) -> None:
@@ -55,6 +62,9 @@ def test_mascara_padroes(texto: str) -> None:
 
 def test_preserva_ids_e_hashes() -> None:
     texto = "id 9b1c2d3e-1234-4abc-8def-1234567890ab sha 0123456789abcdef0123456789abcdef"
+    assert mascarar_texto(texto) == texto
+    # A uuid whose last group is all digits is still an id, not a document number.
+    texto = "id 0b9d2c1e-0000-4000-8000-123456789012"
     assert mascarar_texto(texto) == texto
 
 
