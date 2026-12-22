@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 
 import pytest
@@ -75,10 +76,18 @@ def test_chaves_sensiveis_e_texto_livre(saida_log: io.StringIO) -> None:
     assert '"timestamp"' in texto  # o timestamp ISO não é confundido com data
 
 
+def _eventos(saida_log: io.StringIO) -> list[dict]:
+    return [json.loads(linha) for linha in saida_log.getvalue().splitlines() if linha]
+
+
 def test_logging_padrao_tambem_mascara(saida_log: io.StringIO) -> None:
     logging.getLogger("uvicorn.error").error("falhou com %s", CPF)
     logging.getLogger("terceiro").warning("dados", extra={"nome": NOME_SINTETICO})
     _sem_dados_pessoais(saida_log.getvalue())
+    # The events were written (masked), so the check above is not vacuous.
+    eventos = {e["event"]: e for e in _eventos(saida_log)}
+    assert eventos["falhou com ***"]["logger"] == "uvicorn.error"
+    assert eventos["dados"]["nome"] == "***"
 
 
 def test_excecao_com_dado_pessoal_mascara(saida_log: io.StringIO) -> None:
@@ -88,6 +97,8 @@ def test_excecao_com_dado_pessoal_mascara(saida_log: io.StringIO) -> None:
     except ValueError:
         log.exception("erro")
     _sem_dados_pessoais(saida_log.getvalue())
+    [evento] = [e for e in _eventos(saida_log) if e["event"] == "erro"]
+    assert "ValueError: cpf inválido ***" in evento["exception"]
 
 
 def test_requisicao_completa_nao_vaza(settings, servico, gravar) -> None:
