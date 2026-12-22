@@ -145,3 +145,16 @@ Raised while preparing the repository:
 - ~~PyMuPDF is AGPL~~: resolved in Phase 0 with pypdfium2.
 - ~~Scope of CRNM/DPRNM, proof of address and proof of registration status~~: resolved on 2026-12-18, CRNM/DPRNM and proof of address are out until Gate 2+3; proof of registration status is `CPF_COMPROVANTE` (decision 152).
 - Depend on the ground truth with volume: minimum number per subtype and UF, "two of three without the OCR", initial model, PaddleOCR or cloud, calibration of the capture flags and the Phase 4 providers (decision 158 records that Gate 1 "not reached" was accepted and that the Phase 1 baseline runs before the Gate 2+3 round).
+
+## Trama (trama-agent plugin)
+
+This repository adopted Trama in `ADOPTION` mode (`.trama/config.toml`). With the `trama-agent` plugin, the entry skill `using-trama` runs at the start of each session, reads the state and calls the skill for the current step.
+
+- **Install:** when you trust the folder, Claude Code offers the plugin declared in `.claude/settings.json`. By hand: `/plugin marketplace add Ryan-R-C/trama#trama-agent-v0.1.0` (the same ref as `.claude/settings.json`; Claude Code refuses another one) and `/plugin install trama-agent@trama`. The skills call `uv run trama`, so the CLI must be on the PATH: `uv tool install "git+https://github.com/Ryan-R-C/trama@trama-agent-v0.1.0#subdirectory=tools/trama"`, the same version as the plugin. It only works once the tag `trama-agent-v0.1.0`, which pins the plugin version, exists in the trama repository.
+- **Gates:** only the owner types `/trama-agent:approve spec docs/spec/02-rules.md` and `/trama-agent:approve plan <plan>`. No session runs `trama approve` or edits `.trama/approvals/`.
+- **Sources:** rules in `CLAUDE.md`, `docs/decisoes.md` and `docs/plano.md`, indexed with their hashes in `docs/spec/02-rules.md`. Plan: `docs/plano.md` (phases and gates), with the status in `docs/STATUS.md`. Changed a rule? Update its hash in the same commit; that reopens the spec gate.
+- **Plan:** when Trama calls `trama-agent:plan`, turn only the next piece of the project plan into tasks in `docs/plans/`. Do not replan the project.
+- **Implement:** a task, or a card in Approved or In Progress, is implemented as "How to work" above says: one task per branch, test first, PR without merge. No phase starts before the previous gate is approved. Do not use `trama-agent:implement`, which generates Python skeletons in the Trama scaffold format.
+- **Architecture:** ADR `docs/adr/0001` points to the decisions that already exist; do not call `trama-agent:architecture` to redesign.
+- **Without the CLI:** if `uv run trama` fails (CLI not installed), follow this `CLAUDE.md` as before and tell the owner. Never treat a gate as approved.
+- **Review:** `make lint` and `make test`; an open decision stops the work and becomes a question; then `trama-agent:review <ID>` writes `docs/reviews/<ID>.md`.

@@ -24,3 +24,7 @@ The real ground truth has 6 images. The gate needs about 1,400 to 2,000 document
 
 - Are "two of three reads without the OCR" enough to approve? Today, no: the field stays in review.
 - Depend on the ground truth with volume: minimum number per subtype and UF, initial model, PaddleOCR or cloud, calibration of the capture flags and the Phase 4 providers.
+
+## Trama
+
+- Adopted on 2026-12-18 (PR #8, `trama-agent` plugin). Once the tag `trama-agent-v0.1.0` exists in the trama repository, the owner approves the spec with `/trama-agent:approve spec docs/spec/02-rules.md`.
