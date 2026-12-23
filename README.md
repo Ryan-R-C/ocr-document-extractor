@@ -1,5 +1,7 @@
 # OCR document extractor
 
+![Extraction pipeline: image and declared type, preprocessing, a vision model and a classic OCR read the fields, anchoring and check digits confirm them, and a deterministic rules engine decides approved, review or 422](docs/assets/cover.png)
+
 HTTP service that reads Brazilian employee-onboarding documents (ID cards, driver's
 licences, CPF cards, work booklets). It receives a document image in base64 together
 with the declared document type, identifies the subtype, extracts the fields and
