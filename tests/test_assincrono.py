@@ -251,3 +251,45 @@ def test_corpo_de_erro_da_fila_sem_dado_pessoal(cliente, servico, objetos) -> No
 @pytest.mark.parametrize("caminho", ["/v1/extracoes/x", "/v1/extracoes/" + "a" * 80])
 def test_consulta_nunca_quebra(cliente, caminho) -> None:
     assert cliente.get(caminho).status_code == 404
+
+
+def _reservas_disputadas(servico, id_proc: str):
+    """A reserves and stalls past its deadline; B takes the same task over."""
+    agora = datetime.now(UTC)
+    reserva = timedelta(seconds=servico.settings.fila_reserva_s)
+    a = servico.fila.reservar(agora, "lento", reserva)
+    b = servico.fila.reservar(agora + reserva + timedelta(seconds=1), "novo", reserva)
+    assert a is not None and b is not None and a.id == b.id == id_proc
+    return a, b
+
+
+def test_reserva_perdida_nao_conclui_nem_devolve(cliente, servico) -> None:
+    id_proc = _enfileirar(cliente, imagem_png(420)).json()["id_processamento"]
+    _reservas_disputadas(servico, id_proc)
+    agora = datetime.now(UTC)
+    assert servico.fila.concluir(id_proc, agora, 200, trabalhador="lento") is False
+    assert servico.fila.devolver(id_proc, agora, trabalhador="lento") is False
+    tarefa = servico.fila.obter(id_proc)
+    assert (tarefa.situacao, tarefa.trabalhador) == (PROCESSANDO, "novo")
+    assert servico.fila.concluir(id_proc, agora, 200, trabalhador="novo") is True
+    assert servico.fila.obter(id_proc).situacao == CONCLUIDA
+
+
+def test_trabalhador_que_perdeu_a_reserva_nao_apaga_a_imagem(
+    cliente, servico, gravar, objetos
+) -> None:
+    cpf = cpf_sintetico(421)
+    conteudo = imagem_png(421)
+    gravar(conteudo, gravacao_cpf(cpf))
+    id_proc = _enfileirar(cliente, conteudo).json()["id_processamento"]
+    lento, novo = _reservas_disputadas(servico, id_proc)
+    # The stalled worker finishes late: its result must not end the task held by the
+    # other worker, nor delete the image that worker still needs.
+    assert asyncio.run(servico.processar_tarefa(lento)) == "reserva_perdida"
+    assert objetos.listar(f"fila/{id_proc}/") != []
+    assert servico.fila.obter(id_proc).situacao == PROCESSANDO
+    assert asyncio.run(servico.processar_tarefa(novo)) == "concluida"
+    assert objetos.listar(f"fila/{id_proc}/") == []
+    resposta = cliente.get(f"/v1/extracoes/{id_proc}")
+    assert resposta.status_code == 200
+    assert resposta.json()["campos"]["cpf"]["valor_normalizado"] == cpf
