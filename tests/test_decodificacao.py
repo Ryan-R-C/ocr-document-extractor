@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import io
+import struct
+import zlib
 
 import pillow_heif
 import pypdfium2 as pdfium
@@ -86,3 +88,35 @@ def test_erros(settings) -> None:
     arquivo = decodificacao.decodificar_base64(pdf_quebrado, settings)
     with pytest.raises(FalhaRequisicao, match="FORMATO_NAO_SUPORTADO"):
         decodificacao.normalizar(arquivo, settings)
+
+
+def _png_so_cabecalho(largura: int, altura: int) -> bytes:
+    """PNG that only declares its size: header and an empty IDAT, no pixel data."""
+
+    def bloco(tipo: bytes, dados: bytes) -> bytes:
+        crc = zlib.crc32(tipo + dados) & 0xFFFFFFFF
+        return struct.pack(">I", len(dados)) + tipo + dados + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", largura, altura, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + bloco(b"IHDR", ihdr)
+        + bloco(b"IDAT", zlib.compress(b""))
+        + bloco(b"IEND", b"")
+    )
+
+
+@pytest.mark.parametrize(
+    "lado",
+    [
+        8_000,  # 64 Mpx: above IMAGEM_PIXELS_MAX (50 Mpx), below Pillow's own limit
+        20_000,  # 400 Mpx: Pillow raises DecompressionBombError already in Image.open
+    ],
+)
+def test_resolucao_acima_do_limite_e_413(settings, lado: int) -> None:
+    texto = base64.b64encode(_png_so_cabecalho(lado, lado)).decode()
+    arquivo = decodificacao.decodificar_base64(texto, settings)
+    assert arquivo.formato is Formato.PNG
+    with pytest.raises(FalhaArquivoGrande, match="ARQUIVO_GRANDE_DEMAIS") as falha:
+        decodificacao.normalizar(arquivo, settings)
+    assert falha.value.motivos[0].detalhe == "resolução"
