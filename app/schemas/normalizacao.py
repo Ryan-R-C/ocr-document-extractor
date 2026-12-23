@@ -3,6 +3,9 @@
 Regras gerais:
 - Nunca corrigem caracteres (O→0, I→1 etc.): isso é tolerância da ancoragem, não do valor.
 - Qualquer `?` (caractere duvidoso) ou formato fora do esperado devolve None.
+- Only ASCII digits (0-9) count as digits: without `re.ASCII`, the regex digit class also
+  matches Unicode digits (full-width, Arabic-Indic), which would either leak into the
+  normalised value or be silently converted by `int()`. Such a value returns None.
 - Validade semântica (dígito verificador, coerência de datas) é do motor de regras.
 """
 
@@ -35,7 +38,7 @@ class TipoValor(StrEnum):
 
 
 _SEPARADORES_DOC = re.compile(r"[\s.\-/]")
-_DATA = re.compile(r"^(\d{2})[/.\-](\d{2})[/.\-](\d{4})$")
+_DATA = re.compile(r"^(\d{2})[/.\-](\d{2})[/.\-](\d{4})$", re.ASCII)
 _UFS = {u.value for u in UF if u is not UF.NAO_IDENTIFICADO}
 
 
@@ -57,18 +60,18 @@ def _sem_separadores(valor: str) -> str:
 
 def _cpf(valor: str) -> str | None:
     bruto = _sem_separadores(valor)
-    return bruto if re.fullmatch(r"\d{11}", bruto) else None
+    return bruto if re.fullmatch(r"\d{11}", bruto, re.ASCII) else None
 
 
 def _cnpj(valor: str) -> str | None:
     # Aceita o CNPJ alfanumérico (12 posições alfanuméricas + 2 dígitos verificadores).
     bruto = _sem_separadores(valor)
-    return bruto if re.fullmatch(r"[0-9A-Z]{12}\d{2}", bruto) else None
+    return bruto if re.fullmatch(r"[0-9A-Z]{12}\d{2}", bruto, re.ASCII) else None
 
 
 def _digitos(valor: str) -> str | None:
     bruto = _sem_separadores(valor)
-    return bruto if re.fullmatch(r"\d+", bruto) else None
+    return bruto if re.fullmatch(r"\d+", bruto, re.ASCII) else None
 
 
 def _alfanumerico(valor: str) -> str | None:
@@ -151,7 +154,7 @@ def _orgao_emissor(valor: str) -> str | None:
 
 
 def _serie_ctps(valor: str) -> str | None:
-    casamento = re.fullmatch(r"(\d+)([A-Z]{2})?", _sem_separadores(valor))
+    casamento = re.fullmatch(r"(\d+)([A-Z]{2})?", _sem_separadores(valor), re.ASCII)
     if casamento is None or (casamento.group(2) and casamento.group(2) not in _UFS):
         return None
     return casamento.group(1)
