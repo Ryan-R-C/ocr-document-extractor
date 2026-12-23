@@ -44,9 +44,13 @@ def test_exemplos_do_plano_validam(documento: dict[str, Any], componente: str) -
 
 
 def test_exemplos_embutidos_no_openapi_validam(documento: dict[str, Any]) -> None:
+    validados = set()
     for nome, schema in documento["components"]["schemas"].items():
         for exemplo in schema.get("examples", []):
             validador(documento, nome).validate(exemplo)
+            validados.add(nome)
+    # Losing the embedded examples would otherwise make this test pass without checking.
+    assert {"RequisicaoExtracao", "RespostaExtracao", "RespostaErro"} <= validados
 
 
 def test_rota_documenta_todos_os_codigos(documento: dict[str, Any]) -> None:
