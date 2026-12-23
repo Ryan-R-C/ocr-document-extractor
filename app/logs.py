@@ -50,10 +50,14 @@ CHAVES_SENSIVEIS = frozenset(
 _PADROES: tuple[re.Pattern[str], ...] = (
     # CNPJ (inclui alfanumérico) antes do CPF
     re.compile(r"\b[0-9A-Z]{2}\.?[0-9A-Z]{3}\.?[0-9A-Z]{3}/?[0-9A-Z]{4}-?\d{2}\b"),
-    re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b"),  # CPF
+    re.compile(r"\b\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}\b"),  # CPF (also space-separated)
+    re.compile(r"\b\d{3}\.\d{5}\.\d{2}-\d\b"),  # PIS/NIT formatted (bare digits: below)
     re.compile(r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b"),  # datas dd/mm/aaaa
+    re.compile(r"\b\d{2} \d{2} \d{4}\b"),  # dates as "dd mm yyyy"
     re.compile(r"(?<![\d\-T:])\d{4}-\d{2}-\d{2}(?![T\d])"),  # datas ISO soltas (não timestamps)
-    re.compile(r"\b\d{2}\.?\d{3}\.?\d{3}-?[\dXx]\b"),  # RG com DV
+    re.compile(r"\b\d{2}[. ]?\d{3}[. ]?\d{3}[- ]?[\dXx]\b"),  # RG com DV
+    # Digit groups printed with spaces (CNS "700 0000 0000 0000", título "0000 0000 0000").
+    re.compile(r"\b\d{3,4}(?: \d{4}){2,3}\b"),
     re.compile(
         r"(?<![0-9a-f\-])\d{7,}(?![0-9a-f\-])"
     ),  # sequências longas de dígitos (fora de hashes/uuids)
