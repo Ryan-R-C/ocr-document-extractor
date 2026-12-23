@@ -40,6 +40,7 @@ def versao_pipeline(
         f"{provider_visual or settings.leitor_visual_provider}:"
         f"{modelo_visual or settings.leitor_visual_modelo}",
         f"escalada:{settings.leitor_visual_modelo_escalada}",
+        f"detalhe:{settings.leitor_visual_detalhe}",
         f"desenho:{settings.leitor_visual_desenho}"
         + (
             f"/{settings.leitor_visual_modelo_classificacao}"
