@@ -59,13 +59,18 @@ LINHAS: list[tuple[str, Any]] = [
 ]
 
 
+def _celula(texto: str) -> str:
+    """A `|` inside a cell would add a column to the Markdown table."""
+    return texto.replace("|", "\\|")
+
+
 def _lat(relatorio: dict[str, Any], etapa: str, p: str) -> float | None:
     valor = relatorio["metricas"]["geral"]["latencia_ms"].get(etapa, {}).get(p)
     return float(valor) if valor is not None else None
 
 
 def comparar(relatorios: list[dict[str, Any]]) -> str:
-    nomes = [r["execucao"]["nome"] for r in relatorios]
+    nomes = [_celula(str(r["execucao"]["nome"])) for r in relatorios]
     linhas = [
         "# Comparação de rodadas",
         "",
@@ -76,11 +81,12 @@ def comparar(relatorios: list[dict[str, Any]]) -> str:
         valores = []
         for r in relatorios:
             try:
-                valores.append(str(extrair(r)))
+                valores.append(_celula(str(extrair(r))))
             except (KeyError, TypeError):
                 valores.append("—")
         linhas.append(f"| {titulo} | " + " | ".join(valores) + " |")
-    particoes = {r["execucao"]["particao"] for r in relatorios}
+    # A run without a partition can't be shown to use the same one as the others.
+    particoes = {r["execucao"].get("particao") for r in relatorios}
     if len(particoes) > 1:
         linhas += ["", "> Atenção: as rodadas usam partições diferentes; não compare os números."]
     return "\n".join(linhas) + "\n"
