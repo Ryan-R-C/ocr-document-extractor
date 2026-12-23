@@ -158,7 +158,7 @@ def test_reserva_vencida_volta_e_esgota_com_erro_interno(cliente, servico, objet
     assert cliente.get(f"/v1/extracoes/{id_proc}").json()["situacao"] == PROCESSANDO
     # Depois do prazo, outro trabalhador pega de novo; tentativas esgotadas → 500.
     tarefa = servico.fila.obter(id_proc)
-    servico.fila.devolver(id_proc, agora)  # simula o prazo vencido sem esperar
+    servico.fila.devolver(id_proc, agora, trabalhador="morto")  # simula o prazo vencido
     with servico.fila.sessoes.begin() as sessao:
         registro = sessao.get(type(tarefa), id_proc)
         registro.situacao, registro.prazo_em = PROCESSANDO, agora - timedelta(seconds=1)

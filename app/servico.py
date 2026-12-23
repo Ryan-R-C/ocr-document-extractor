@@ -18,6 +18,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any
 
 from app.api.contrato import (
@@ -239,26 +240,27 @@ class ServicoExtracao:
         )
 
     async def processar_tarefa(self, tarefa: TarefaExtracao) -> str:
-        """Roda uma tarefa reservada. Devolve `concluida` ou `devolvida` (erro transitório
-        do provider, ainda com tentativas: volta para a fila com espera crescente)."""
+        """Roda uma tarefa reservada. Devolve `concluida`, `devolvida` (erro transitório
+        do provider, ainda com tentativas: volta para a fila com espera crescente) ou
+        `reserva_perdida` (another worker took the task after this reservation expired; this
+        worker leaves the task and its image alone)."""
         id_proc = tarefa.id
+        trabalhador = tarefa.trabalhador or ""
         tipo = TipoDocumento(tarefa.tipo_documento)
+        ja_registrado = await asyncio.to_thread(self.repositorio.obter, id_proc)
+        if ja_registrado is not None:
+            # A worker that lost the reservation already registered the result: conclude
+            # with it instead of processing (and registering) the same id again.
+            return await self._encerrar_tarefa(id_proc, trabalhador, ja_registrado.http_status)
         conteudo = await asyncio.to_thread(self.objetos.ler, tarefa.chave_imagem)
         if conteudo is None:
-            await self._concluir_tarefa_com_erro(id_proc, "imagem_ausente")
-            return "concluida"
+            return await self._concluir_tarefa_com_erro(id_proc, "imagem_ausente", trabalhador)
 
         do_cache = await self._do_cache(
             id_proc, tipo, tarefa.id_externo, tarefa.sha256_imagem, tarefa.sistema
         )
         if do_cache is not None:
-            await asyncio.to_thread(
-                self.fila.concluir, id_proc, datetime.now(UTC), do_cache.http_status
-            )
-            await asyncio.to_thread(
-                self.objetos.apagar_prefixo, f"{retencao.PREFIXO_FILA}/{id_proc}"
-            )
-            return "concluida"
+            return await self._encerrar_tarefa(id_proc, trabalhador, do_cache.http_status)
 
         rastro = self.esteira.novo_rastro(id_proc, tipo, tarefa.id_externo)
         rastro.recebido_em = utc(tarefa.criado_em)  # o TTL conta da chegada
@@ -271,9 +273,16 @@ class ServicoExtracao:
                 self.settings.fila_espera_max_s,
                 self.settings.fila_espera_inicial_s * 2 ** (tarefa.tentativas - 1),
             )
-            await asyncio.to_thread(
-                self.fila.devolver, id_proc, datetime.now(UTC) + timedelta(seconds=espera)
+            devolvida = await asyncio.to_thread(
+                partial(
+                    self.fila.devolver,
+                    id_proc,
+                    datetime.now(UTC) + timedelta(seconds=espera),
+                    trabalhador=trabalhador,
+                )
             )
+            if not devolvida:
+                return "reserva_perdida"
             log.warning(
                 "tarefa_devolvida",
                 id_processamento=id_proc,
@@ -288,24 +297,41 @@ class ServicoExtracao:
 
         resposta = await self._concluir(resultado, tarefa.sistema)
         if resposta.prefixo_pacote is None:
-            await self._concluir_tarefa_com_erro(id_proc, "auditoria_falhou")
-            return "concluida"
-        await asyncio.to_thread(
-            self.fila.concluir, id_proc, datetime.now(UTC), resposta.http_status
+            return await self._concluir_tarefa_com_erro(id_proc, "auditoria_falhou", trabalhador)
+        return await self._encerrar_tarefa(id_proc, trabalhador, resposta.http_status)
+
+    async def _encerrar_tarefa(
+        self, id_proc: str, trabalhador: str, http_status: int, corpo_erro: str | None = None
+    ) -> str:
+        """Concludes the task and deletes its queued image, only while this worker still
+        holds the reservation."""
+        concluida = await asyncio.to_thread(
+            partial(
+                self.fila.concluir,
+                id_proc,
+                datetime.now(UTC),
+                http_status,
+                corpo_erro,
+                trabalhador=trabalhador,
+            )
         )
+        if not concluida:
+            log.warning("tarefa_reserva_perdida", id_processamento=id_proc)
+            return "reserva_perdida"
         await asyncio.to_thread(self.objetos.apagar_prefixo, f"{retencao.PREFIXO_FILA}/{id_proc}")
         return "concluida"
 
-    async def _concluir_tarefa_com_erro(self, id_proc: str, motivo_log: str) -> None:
+    async def _concluir_tarefa_com_erro(
+        self, id_proc: str, motivo_log: str, trabalhador: str
+    ) -> str:
         """Sem resultado gravado para devolver: a consulta recebe 500 ERRO_INTERNO."""
         corpo = erro_simples(
             id_proc, CodigoErro.ERRO_INTERNO, MotivoErro.ERRO_INTERNO, AcaoSugerida.TENTAR_NOVAMENTE
         )
-        await asyncio.to_thread(
-            self.fila.concluir, id_proc, datetime.now(UTC), 500, json.dumps(corpo)
-        )
-        await asyncio.to_thread(self.objetos.apagar_prefixo, f"{retencao.PREFIXO_FILA}/{id_proc}")
-        log.error("tarefa_sem_resultado", id_processamento=id_proc, motivo=motivo_log)
+        desfecho = await self._encerrar_tarefa(id_proc, trabalhador, 500, json.dumps(corpo))
+        if desfecho == "concluida":
+            log.error("tarefa_sem_resultado", id_processamento=id_proc, motivo=motivo_log)
+        return desfecho
 
     # --- Comum aos dois modos ---------------------------------------------------------------
 
