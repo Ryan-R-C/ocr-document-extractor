@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -251,6 +252,34 @@ def test_corpo_de_erro_da_fila_sem_dado_pessoal(cliente, servico, objetos) -> No
 @pytest.mark.parametrize("caminho", ["/v1/extracoes/x", "/v1/extracoes/" + "a" * 80])
 def test_consulta_nunca_quebra(cliente, caminho) -> None:
     assert cliente.get(caminho).status_code == 404
+
+
+def _sem_id(corpo: dict) -> dict:
+    return {k: v for k, v in corpo.items() if k != "id_processamento"}
+
+
+@pytest.mark.parametrize("sobra", ["0", "-" + "a" * 80])
+def test_id_com_sobra_responde_como_desconhecido(cliente, servico, gravar, sobra) -> None:
+    """A real id followed by extra characters is an unknown id, never that extraction."""
+    conteudo = imagem_png(430)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico(430)))
+    id_proc = _enfileirar(cliente, conteudo).json()["id_processamento"]
+    desconhecido = cliente.get(f"/v1/extracoes/{uuid.uuid4()}")
+    assert desconhecido.status_code == 404
+
+    def confere_como_desconhecido() -> None:
+        resposta = cliente.get(f"/v1/extracoes/{id_proc}{sobra}")
+        assert resposta.status_code == 404
+        assert _sem_id(resposta.json()) == _sem_id(desconhecido.json())
+        assert dict(resposta.headers) == dict(desconhecido.headers)
+        # Only the first 36 characters are echoed, never the extra ones.
+        assert resposta.json()["id_processamento"] == id_proc
+
+    assert cliente.get(f"/v1/extracoes/{id_proc}").status_code == 202
+    confere_como_desconhecido()
+    assert _rodar_uma(servico) is True
+    assert cliente.get(f"/v1/extracoes/{id_proc}").status_code == 200
+    confere_como_desconhecido()
 
 
 def _reservas_disputadas(servico, id_proc: str):
