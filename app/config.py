@@ -12,7 +12,15 @@ from functools import lru_cache
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, NonNegativeFloat, PositiveInt, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    NonNegativeFloat,
+    PositiveInt,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DURACAO = re.compile(r"^(?P<n>\d+)(?P<u>[mhd])$")
@@ -376,6 +384,13 @@ class Settings(BaseSettings):
         if isinstance(valor, str) and not valor.strip():
             return None
         return valor
+
+    @model_validator(mode="after")
+    def _area_do_documento(self) -> Settings:
+        # With min > max no quadrilateral is ever accepted, silently.
+        if self.documento_area_min > self.documento_area_max:
+            raise ValueError("DOCUMENTO_AREA_MIN precisa ser menor ou igual a DOCUMENTO_AREA_MAX")
+        return self
 
     @property
     def ttl_artefatos(self) -> timedelta | None:
