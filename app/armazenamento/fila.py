@@ -29,6 +29,13 @@ def utc(momento: datetime) -> datetime:
     return momento if momento.tzinfo else momento.replace(tzinfo=UTC)
 
 
+def _reservada_por(sessao: Session, id_tarefa: str, trabalhador: str) -> TarefaExtracao | None:
+    tarefa = sessao.get(TarefaExtracao, id_tarefa, with_for_update=True)
+    if tarefa is None or tarefa.situacao != PROCESSANDO or tarefa.trabalhador != trabalhador:
+        return None
+    return tarefa
+
+
 class Fila:
     def __init__(self, sessoes: sessionmaker[Session]) -> None:
         self.sessoes = sessoes
@@ -69,27 +76,43 @@ class Fila:
             tarefa.trabalhador = trabalhador
             return tarefa
 
-    def devolver(self, id_tarefa: str, disponivel_em: datetime) -> None:
-        """Erro transitório: volta para a fila, disponível depois da espera."""
+    def devolver(self, id_tarefa: str, disponivel_em: datetime, *, trabalhador: str) -> bool:
+        """Erro transitório: volta para a fila, disponível depois da espera.
+
+        Only the worker that holds the reservation can do it; returns whether it did."""
         with self.sessoes.begin() as sessao:
-            tarefa = sessao.get(TarefaExtracao, id_tarefa)
-            if tarefa is not None:
-                tarefa.situacao = PENDENTE
-                tarefa.disponivel_em = disponivel_em
-                tarefa.prazo_em = None
-                tarefa.trabalhador = None
+            tarefa = _reservada_por(sessao, id_tarefa, trabalhador)
+            if tarefa is None:
+                return False
+            tarefa.situacao = PENDENTE
+            tarefa.disponivel_em = disponivel_em
+            tarefa.prazo_em = None
+            tarefa.trabalhador = None
+            return True
 
     def concluir(
-        self, id_tarefa: str, agora: datetime, http_status: int, corpo_erro: str | None = None
-    ) -> None:
+        self,
+        id_tarefa: str,
+        agora: datetime,
+        http_status: int,
+        corpo_erro: str | None = None,
+        *,
+        trabalhador: str,
+    ) -> bool:
+        """Only the worker that holds the reservation can conclude; returns whether it did.
+
+        A worker that stalled past `FILA_RESERVA_S` lost the task to another worker and must
+        not end it under that worker."""
         with self.sessoes.begin() as sessao:
-            tarefa = sessao.get(TarefaExtracao, id_tarefa)
-            if tarefa is not None:
-                tarefa.situacao = CONCLUIDA
-                tarefa.concluido_em = agora
-                tarefa.prazo_em = None
-                tarefa.http_status = http_status
-                tarefa.corpo_erro = corpo_erro
+            tarefa = _reservada_por(sessao, id_tarefa, trabalhador)
+            if tarefa is None:
+                return False
+            tarefa.situacao = CONCLUIDA
+            tarefa.concluido_em = agora
+            tarefa.prazo_em = None
+            tarefa.http_status = http_status
+            tarefa.corpo_erro = corpo_erro
+            return True
 
     def obter(self, id_tarefa: str) -> TarefaExtracao | None:
         with self.sessoes() as sessao:

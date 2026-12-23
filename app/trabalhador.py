@@ -18,6 +18,7 @@ import os
 import signal
 import socket
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import structlog
 
@@ -57,7 +58,9 @@ class Trabalhador:
         if tarefa.tentativas > settings.fila_tentativas_max:
             # Reservada de novo depois de reservas vencidas: o processo caiu nela outras
             # vezes. Encerra com erro interno em vez de derrubar o próximo trabalhador.
-            await self.servico._concluir_tarefa_com_erro(tarefa.id, "tentativas_esgotadas")
+            await self.servico._concluir_tarefa_com_erro(
+                tarefa.id, "tentativas_esgotadas", tarefa.trabalhador or ""
+            )
             return
         inicio = datetime.now(UTC)
         try:
@@ -65,9 +68,12 @@ class Trabalhador:
         except Exception as erro:
             espera = settings.fila_espera_inicial_s * 2 ** (tarefa.tentativas - 1)
             await asyncio.to_thread(
-                fila.devolver,
-                tarefa.id,
-                datetime.now(UTC) + timedelta(seconds=min(espera, settings.fila_espera_max_s)),
+                partial(
+                    fila.devolver,
+                    tarefa.id,
+                    datetime.now(UTC) + timedelta(seconds=min(espera, settings.fila_espera_max_s)),
+                    trabalhador=tarefa.trabalhador or "",
+                )
             )
             log.error("tarefa_falhou", id_processamento=tarefa.id, erro=type(erro).__name__)
             return
