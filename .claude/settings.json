@@ -6,7 +6,12 @@
       "Read(.env.local)",
       "Read(.env.*.local)",
       "Read(.env.production)",
-      "Read(.chave-api-local)"
+      "Read(.chave-api-local)",
+      "Bash(uv run trama approve *)",
+      "Bash(trama approve *)",
+      "Bash(uv tool run trama approve *)",
+      "Bash(uvx trama approve *)",
+      "Edit(/.trama/approvals/**)"
     ]
   },
   "hooks": {
@@ -21,5 +26,17 @@
         ]
       }
     ]
+  },
+  "extraKnownMarketplaces": {
+    "trama": {
+      "source": {
+        "source": "github",
+        "repo": "Ryan-R-C/trama",
+        "ref": "trama-agent-v0.1.0"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "trama-agent@trama": true
   }
 }
