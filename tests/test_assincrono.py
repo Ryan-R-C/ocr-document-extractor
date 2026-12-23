@@ -292,4 +292,6 @@ def test_trabalhador_que_perdeu_a_reserva_nao_apaga_a_imagem(
     assert objetos.listar(f"fila/{id_proc}/") == []
     resposta = cliente.get(f"/v1/extracoes/{id_proc}")
     assert resposta.status_code == 200
-    assert resposta.json()["campos"]["cpf"]["valor_normalizado"] == cpf
+    assert resposta.json()["campos"]["cpf"]["valor_normalizado"] == "".join(
+        c for c in cpf if c.isdigit()
+    )
