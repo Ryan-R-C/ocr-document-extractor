@@ -873,3 +873,15 @@ sinalizações de captura e providers da Fase 4.
      `/openapi.json`; a intenção é essa. O `/health` continua sempre aberto. O log
      `autenticacao_recusada` passa a levar a rota (o caminho, sem a query string), para achar um
      chamador mal configurado.
+
+## 2026-12-23 · Subtype confirmation by the printed title
+
+164. **The subtype is not confirmed by the printed title read by the OCR** (owner, 2026-12-23).
+     The VLM's classification stays the only source of the subtype. The owner turned down a
+     deterministic check of the document title in the OCR text because the title cannot always
+     be read: it may be cropped, missing from some layouts, or printed in many variants. Known
+     consequence, kept on record: a document that is not a CPF document but prints someone
+     else's CPF (a utility bill, for example) and that the VLM classifies as `CPF_COMPROVANTE`
+     can have that CPF anchored and approved; the evaluation on the ground truth is where such
+     cases show up. Discarded: requiring the title, or sending to review when it is missing,
+     which would send to review every document whose title cannot be read.
