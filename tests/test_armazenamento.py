@@ -277,6 +277,31 @@ def test_falha_do_provider_registra_o_custo_da_resposta_cobrada(
     assert [c["etapa"] for c in manifesto["chamadas"] if not c["sucesso"]] == ["leitura_visual"]
 
 
+def test_resposta_fora_do_schema_fica_registrada_sem_resposta_utilizavel(
+    cliente, gravar, repositorio, monkeypatch
+) -> None:
+    """A billed response outside the schema: its call row has `sucesso=0` and a fixed reason."""
+    from app.providers.fake import FakeLeitorVisual
+    from app.providers.interfaces import MetricasChamada, RespostaVisual
+
+    async def quebrada(self, pedido):
+        cobrada = MetricasChamada(
+            "fake", "m", "leitura_visual", tokens_entrada=3420, custo_brl=0.02
+        )
+        return RespostaVisual({"documento": {"subtipo": "INVENTADO"}}, {}, cobrada)
+
+    monkeypatch.setattr(FakeLeitorVisual, "ler", quebrada)
+    conteudo = imagem_png(10)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    resposta = cliente.post(
+        "/v1/extracoes", json={"tipo_documento": "CPF", "imagem_base64": b64(conteudo)}
+    )
+    assert resposta.status_code == 502
+    (visual,) = [c for c in _todos(repositorio, ChamadaProvider) if c.etapa == "leitura_visual"]
+    assert visual.sucesso == 0 and visual.erro == "resposta fora do schema"
+    assert float(visual.custo_brl) == pytest.approx(0.02)
+
+
 def test_prefixos() -> None:
     assert retencao.prefixo_artefatos(timedelta(hours=8)) == "ttl-8h"
     assert retencao.prefixo_artefatos(timedelta(hours=16)) == "ttl-16h"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import uuid
+from dataclasses import replace
 
 import pytest
 from PIL import Image
@@ -725,24 +726,62 @@ async def test_leitura_visual_concluida_conta_mesmo_se_o_ocr_falhar(
     assert resultado.rastro.custo_brl == pytest.approx((3420 * 1 + 600 * 5) / 1e6 * 5.40)
 
 
+def _item_cpf():
+    """Ground-truth item with no field values: enough to register a document's calls."""
+    from app.api.contrato import Lado
+    from avaliacao.gabarito import ItemGabarito
+
+    return ItemGabarito(
+        arquivo="sintetico.png",
+        sha256="0" * 64,
+        tipo_documento=TipoDocumento.CPF,
+        subtipo=Subtipo.CPF_CARTAO,
+        uf=UF.SP,
+        lado=Lado.FRENTE,
+        qualidade="foto",
+        campos={},
+    )
+
+
 @pytest.mark.anyio
-async def test_leitura_visual_fora_do_schema_conta_o_custo(settings, gravar, monkeypatch) -> None:
-    """A response that arrived but is outside the schema was billed: it stays in the trace."""
+@pytest.mark.parametrize(
+    ("desenho", "etapa_quebrada"),
+    [("unico", "leitura_visual"), ("duas_etapas", "classificacao"), ("duas_etapas", "extracao")],
+)
+async def test_leitura_visual_fora_do_schema_conta_o_custo(
+    settings, gravar, monkeypatch, desenho, etapa_quebrada
+) -> None:
+    """A response that arrived but is outside the schema was billed: it stays in the trace,
+    marked as a call without a usable response (a fixed reason, never the model's text)."""
     from app.providers.fake import FakeLeitorVisual
     from app.providers.interfaces import RespostaVisual
+    from avaliacao import metricas
+
+    original = FakeLeitorVisual.ler
 
     async def quebrada(self, pedido):
-        return RespostaVisual(
-            {"documento": {"subtipo": "INVENTADO"}},
-            {},
-            MetricasChamada("fake", "m", "leitura_visual", tokens_entrada=3420, custo_brl=0.02),
-        )
+        if pedido.etapa.value != etapa_quebrada:
+            return await original(self, pedido)
+        dados = {"campos": "INVENTADO", "documento": {"subtipo": "INVENTADO"}}
+        cobrada = MetricasChamada("fake", "m", etapa_quebrada, tokens_entrada=3420, custo_brl=0.02)
+        return RespostaVisual(dados, {}, cobrada)
 
     monkeypatch.setattr(FakeLeitorVisual, "ler", quebrada)
-    resultado = await criar_esteira(settings).processar("id", _req(imagem_png(162)))
+    conteudo = imagem_png(162)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    config = settings.model_copy(update={"leitor_visual_desenho": desenho})
+    resultado = await criar_esteira(config).processar("id", _req(conteudo))
+
     assert resultado.falha is not None
     assert resultado.falha.codigo.value == "PROVIDER_INDISPONIVEL"
-    assert resultado.rastro.custo_brl == pytest.approx(0.02)
+    (cobrada,) = [c for c in resultado.rastro.chamadas if c.etapa == etapa_quebrada]
+    assert cobrada.custo_brl == pytest.approx(0.02)
+    assert cobrada.sucesso is False and cobrada.erro == "resposta fora do schema"
+    assert all(c.sucesso for c in resultado.rastro.chamadas if c is not cobrada)
+    registros = metricas.Registros()
+    metricas.registrar(registros, _item_cpf(), resultado)
+    etapa = metricas._tokens(registros.documentos)[etapa_quebrada]
+    assert etapa["chamadas"] == 1 and etapa["sem_resposta_utilizavel"] == 1
 
 
 def _releitura_sempre(bruta, monkeypatch) -> None:
@@ -840,7 +879,8 @@ async def test_releitura_fora_do_schema_conta_o_custo(settings, gravar, monkeypa
     assert not rel.executada
     assert resultado.resposta is not None
     assert resultado.resposta.status is StatusDocumento.REVISAO
-    assert cobrada in resultado.rastro.chamadas
+    (registrada,) = [c for c in resultado.rastro.chamadas if c.etapa == "releitura"]
+    assert registrada == replace(cobrada, sucesso=False, erro="resposta fora do schema")
 
 
 @pytest.mark.anyio

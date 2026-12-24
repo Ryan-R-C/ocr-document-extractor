@@ -457,8 +457,13 @@ class Esteira:
         except ImagemRecusadaLocalmente:
             raise ErroProvider("recorte recusado pelo provider") from None
         except respostas.RespostaInvalida as erro:
-            # The response arrived outside the schema: billed all the same.
-            cobradas = resposta.chamadas if resposta is not None else erro.chamadas
+            # The response arrived outside the schema: billed all the same, without a usable
+            # response.
+            cobradas = (
+                (*resposta.chamadas_anteriores, _fora_do_schema(resposta.metricas))
+                if resposta is not None
+                else erro.chamadas
+            )
             raise ErroProvider("releitura fora do schema", chamadas=cobradas) from None
         return Releitura(
             campo=campo,
@@ -512,9 +517,11 @@ class Esteira:
             )
         rastro.chamadas.extend([*resposta.chamadas, texto.metricas])
         leitura = self._interpretar(
+            rastro,
+            resposta.metricas,
             lambda: respostas.interpretar_leitura(
                 resposta.dados, resposta.resposta_bruta, resposta.metricas
-            )
+            ),
         )
         mod_decisao.verificar_classificacao(rastro.tipo_documento, leitura)
         de_pe = await asyncio.to_thread(_girar, imagem, leitura.rotacao)
@@ -538,9 +545,11 @@ class Esteira:
             resposta = await self._chamar(rastro, self.deps.leitor_visual.ler(pedido))
         rastro.chamadas.extend(resposta.chamadas)
         classificacao = self._interpretar(
+            rastro,
+            resposta.metricas,
             lambda: respostas.interpretar_classificacao(
                 resposta.dados, resposta.resposta_bruta, resposta.metricas
-            )
+            ),
         )
         rastro.classificacao = classificacao
         mod_decisao.verificar_classificacao(rastro.tipo_documento, classificacao)
@@ -554,9 +563,11 @@ class Esteira:
             )
         rastro.chamadas.extend([*extracao.chamadas, texto.metricas])
         campos = self._interpretar(
+            rastro,
+            extracao.metricas,
             lambda: respostas.interpretar_campos(
                 extracao.dados.get("campos", {}), classificacao.subtipo
-            )
+            ),
         )
         leitura = replace(
             classificacao,
@@ -570,10 +581,16 @@ class Esteira:
         return leitura, texto
 
     @staticmethod
-    def _interpretar[T](funcao: Callable[[], T]) -> T:
+    def _interpretar[T](rastro: Rastro, cobrada: MetricasChamada, funcao: Callable[[], T]) -> T:
+        """`cobrada` is the call of the response being read, already in the trace: outside the
+        schema, it stays there marked as billed without a usable response."""
         try:
             return funcao()
         except respostas.RespostaInvalida:
+            for i in range(len(rastro.chamadas) - 1, -1, -1):
+                if rastro.chamadas[i] is cobrada:
+                    rastro.chamadas[i] = _fora_do_schema(cobrada)
+                    break
             raise FalhaProviderIndisponivel.de(
                 MotivoErro.PROVIDER_INDISPONIVEL, detalhe="resposta fora do schema"
             ) from None
@@ -635,6 +652,14 @@ class Esteira:
         assert tarefa_visual is not None
         assert tarefa_texto is not None
         return tarefa_visual.result(), tarefa_texto.result()
+
+
+# Fixed reason for a billed response outside the schema (never the model's text).
+_FORA_DO_SCHEMA = "resposta fora do schema"
+
+
+def _fora_do_schema(metricas: MetricasChamada) -> MetricasChamada:
+    return replace(metricas, sucesso=False, erro=_FORA_DO_SCHEMA)
 
 
 def _cobradas[R](
