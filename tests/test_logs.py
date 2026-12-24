@@ -164,6 +164,21 @@ def test_preserva_versao_pipeline(settings) -> None:
     assert mascarar_texto(versao) == versao
 
 
+def test_preserva_versao_pipeline_com_hashes_so_de_digitos(settings, monkeypatch) -> None:
+    """About 1 in 43 eight-character hex hashes is all digits; the prompt hash and the rule
+    hash stay readable then too (a prompt edit must not turn this file red)."""
+    from app.core import versao as mod_versao
+
+    monkeypatch.setattr(mod_versao, "hash_prompts", lambda: "12345678")
+    monkeypatch.setattr(mod_versao, "VERSAO_REGRAS", "1.0-90123456")
+    versao = mod_versao.versao_pipeline(settings)
+    assert "+prompt:12345678+" in versao and versao.endswith("+regras:1.0-90123456")
+    assert mascarar_texto(versao) == versao
+    # Only right after those labels: the same digits elsewhere are still masked.
+    assert mascarar_texto("prompt 12345678") == "prompt ***"
+    assert mascarar_texto("x:12345678") == "x:***"
+
+
 def test_rota_recusada_com_cpf_colado_e_mascarada(settings, servico) -> None:
     """`rota` of `autenticacao_recusada` is caller-supplied: a CPF or a date glued to a letter
     in the path is masked, and an id in the path is kept."""

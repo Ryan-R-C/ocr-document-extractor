@@ -50,10 +50,13 @@ CHAVES_SENSIVEIS = frozenset(
 # Ids and hashes are kept whole and never reach the patterns, even where they hold a run of
 # digits: a uuid not glued to a digit (`str(uuid.uuid4())`, in any letter case, also inside a
 # path or right after a letter) and a word of 16 or more lowercase hex characters with at
-# least one letter in it (sha256 and the like). A word made only of digits is not a hash.
+# least one letter in it (sha256 and the like). A word made only of digits is not a hash,
+# except the 8-character prompt and rule hashes right after their labels in
+# `versao_pipeline` ("+prompt:", "+regras:<version>-"), which can be all digits.
 _PROTEGIDOS = re.compile(
     r"(?<!\d)[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?!\d)"
     r"|(?<![0-9A-Za-z])(?=[0-9]*[a-f])[0-9a-f]{16,}(?![0-9A-Za-z])"
+    r"|\+(?:prompt:|regras:\d+(?:\.\d+)*-)[0-9a-f]{8}(?![0-9A-Za-z])"
 )
 
 # First pass, unchanged: values between word boundaries (`\b`).
