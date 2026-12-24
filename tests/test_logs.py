@@ -8,7 +8,7 @@ import logging
 
 import pytest
 
-from app.logs import configurar_logs, mascarar_texto, obter_logger
+from app.logs import configurar_logs, limitar_texto, mascarar_texto, obter_logger
 from tests.conftest import (
     CABECALHO_TESTE,
     NOME_SINTETICO,
@@ -67,6 +67,28 @@ def test_preserva_ids_e_hashes() -> None:
     # A uuid whose last group is all digits is still an id, not a document number.
     texto = "id 0b9d2c1e-0000-4000-8000-123456789012"
     assert mascarar_texto(texto) == texto
+
+
+def test_limitar_texto_nos_limites() -> None:
+    assert limitar_texto("a" * 10, 10) == "a" * 10
+    assert limitar_texto("a" * 11, 10) == "a" * 9 + "…"
+    assert limitar_texto("", 10) == ""
+    assert limitar_texto("ab", 1) == "…"
+
+
+@pytest.mark.parametrize("maximo", [0, -1])
+def test_limitar_texto_recusa_limite_abaixo_da_marca(maximo: int) -> None:
+    with pytest.raises(ValueError):
+        limitar_texto("abc", maximo)
+
+
+def test_limitar_texto_mascara_antes_de_cortar() -> None:
+    """A cut through a CPF must not leave a fragment the patterns no longer recognise."""
+    texto = "/v1/" + CPF + "/resto"
+    corte = len("/v1/") + 8  # inside the CPF
+    limitado = limitar_texto(texto, corte)
+    assert len(limitado) <= corte
+    assert not any(c.isdigit() for c in limitado.replace("/v1/", "")), limitado
 
 
 def test_chaves_sensiveis_e_texto_livre(saida_log: io.StringIO) -> None:

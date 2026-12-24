@@ -34,7 +34,7 @@ from app.api.contrato import (
 )
 from app.api.rotas import id_da_requisicao
 from app.config import Settings
-from app.logs import obter_logger
+from app.logs import limitar_texto, obter_logger
 
 log = obter_logger(__name__)
 
@@ -48,6 +48,10 @@ ROTAS_SEMPRE_ABERTAS = frozenset({"/health"})
 ROTAS_DOCUMENTACAO = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
 # 256 bits de entropia: força bruta fora de alcance, sem limite de tentativas.
 BYTES_CHAVE = 32
+# At most this many characters of a caller-supplied string (path, method) go into the
+# refusal log. The longest route is 50 characters (`/v1/extracoes/` and an id); 128 leaves
+# room to recognise a wrong prefix and bounds what one unauthenticated request can log.
+TAMANHO_MAXIMO_LOG = 128
 
 
 def gerar_chave() -> str:
@@ -142,9 +146,10 @@ class AutenticacaoChaveApi:
                 "autenticacao_recusada",
                 id_processamento=id_da_requisicao(request),
                 motivo=motivo.value,
-                metodo=scope.get("method"),
+                metodo=limitar_texto(str(scope.get("method", "")), TAMANHO_MAXIMO_LOG),
                 # Caminho sem a query string: ajuda a achar um chamador mal configurado.
-                rota=caminho,
+                # Cut: the caller chooses its length, and this request is unauthenticated.
+                rota=limitar_texto(caminho, TAMANHO_MAXIMO_LOG),
             )
             await resposta(scope, receive, send)
             return
