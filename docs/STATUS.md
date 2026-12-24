@@ -8,8 +8,7 @@ Updated on 2026-12-24 from GitHub. At most 30 lines; the detail lives in `docs/r
 - Gate 1 (baseline with GPT): **not reached**. Moving on to Phases 2 and 3 this way was accepted (decision 158); the baseline runs on the real ground truth before the Gate 2+3 round.
 - Gate 2+3: only the preliminary report (`docs/relatorios/portao-2-3-preliminar.md`), with 6 real images in the tuning partition: 0 escaped errors and 0 hallucinations in 16 approved critical fields, with no statistical value.
 - API with one key per system (`X-API-Key`; decisions 154 and 159 to 163) and review cases expiring after 30 days (decision 151).
-- Merged on 2026-12-23: robustness fixes and tests from the review round (#12 to #21, #23), the lockfile check in CI (#13), the README cover (#22) and decision 164 (#24: the subtype is not confirmed by the printed title).
-- No open PRs. CI on `main` (`make lint` and `make test`) is green.
+- Merged on 2026-12-23: robustness fixes and tests from the review round (#12 to #21, #23), the lockfile check in CI (#13), the README cover (#22) and decision 164 (#24: the subtype is not confirmed by the printed title). No open PRs; CI on `main` is green.
 
 ## Main blocker
 
