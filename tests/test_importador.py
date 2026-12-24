@@ -333,7 +333,7 @@ def test_mescla_nao_duplica_imagem_de_caso_de_revisao() -> None:
     novos = [_item("c.png", "c" * 64, None, "importado:g.csv")]
     resultado = mesclar_com_anterior(novos, [revisado], {"g.csv"})
     assert resultado.itens == [revisado]
-    assert len(resultado.problemas) == 1 and "c.png" in resultado.problemas[0]
+    assert len(resultado.problemas) == 1 and resultado.problemas[0].startswith("c.png: ")
     assert resultado.sem_linha == []
 
 
