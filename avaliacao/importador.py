@@ -9,8 +9,7 @@ Se o gabarito existente estiver em outro formato, este módulo ganha um leitor n
 o manifesto de saída é sempre o mesmo.
 
 Re-importing over an existing manifest goes through `mesclar_com_anterior`: an assigned
-partition never changes, and items from elsewhere (review cases, CSVs not read this time)
-are kept.
+partition never changes, and no previous item is dropped unless the caller asks for it.
 """
 
 from __future__ import annotations
