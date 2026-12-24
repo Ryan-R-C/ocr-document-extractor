@@ -70,18 +70,21 @@ class Rodada:
 
 @dataclass
 class Documento:
-    """Acumula as linhas e os avisos de chave ausente."""
+    """Acumula as linhas e os avisos (chave ausente, rodada incompleta)."""
 
     linhas: list[str] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
 
+    def avisar(self, aviso: str) -> None:
+        """Aviso no documento e na saída de erro."""
+        self.avisos.append(aviso)
+        self.linhas += ["", f"> **Aviso:** {aviso}"]
+
     def omitir(self, secao: str, rodada: Rodada, chave: str) -> None:
-        aviso = (
+        self.avisar(
             f'Seção "{secao}" omitida para {rodada.rotulo}: o relatorio.json não tem '
             f"`{chave}` (gerado por um avaliador anterior). Rode o avaliador de novo."
         )
-        self.avisos.append(aviso)
-        self.linhas += ["", f"> **Aviso:** {aviso}"]
 
 
 def _tem(d: dict[str, Any], *caminho: str) -> bool:
@@ -154,6 +157,38 @@ def _cabecalho(
                 f"> **Stubs ativos em {r.rotulo}:** {', '.join(stubs)}. A rodada mede a "
                 "esteira, não a qualidade final.",
             ]
+    _avisos_de_cobertura(doc, [ajuste, *([holdout] if holdout else [])])
+
+
+def _interrupcao(r: Rodada) -> str | None:
+    """`P de N documentos processados` quando o teto de orçamento cortou a rodada."""
+    orcamento = r.execucao.get("orcamento")
+    if not isinstance(orcamento, dict) or not orcamento.get("interrompida"):
+        return None
+    return (
+        f"{orcamento.get('documentos_processados', '—')} de "
+        f"{orcamento.get('documentos_previstos', '—')} documentos processados"
+    )
+
+
+def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
+    """Avisa o que deixou documentos fora das métricas da rodada.
+
+    Só avisa: a regra que torna o veredito inválido fica em `_invalidez_holdout`.
+    """
+    for r in rodadas:
+        interrupcao = _interrupcao(r)
+        if interrupcao is not None:
+            efeito = (
+                "o veredito do portão é inválido"
+                if r.papel == "holdout"
+                else "as métricas cobrem só esse subconjunto parcial, que depende da ordem "
+                "de processamento"
+            )
+            doc.avisar(
+                f"Rodada {r.rotulo} interrompida por orçamento: {interrupcao} (originais e "
+                f"variantes do campo apagado); {efeito}."
+            )
 
 
 # ---------------------------------------------------------------- 2. Veredito
@@ -166,6 +201,24 @@ def _versoes_divergem(ajuste: Rodada, holdout: Rodada | None) -> bool:
     return holdout is not None and ajuste.execucao.get("versao_pipeline") != holdout.execucao.get(
         "versao_pipeline"
     )
+
+
+def _invalidez_holdout(ajuste: Rodada, holdout: Rodada) -> list[str]:
+    """Motivos que tiram a validade do veredito do holdout (frases prontas)."""
+    motivos = []
+    if _versoes_divergem(ajuste, holdout):
+        motivos.append("Inválido enquanto o `versao_pipeline` do holdout diferir do ajuste.")
+    if holdout.particao != "holdout":
+        motivos.append(
+            f"Inválido: o relatório passado como holdout é da partição `{holdout.particao}`."
+        )
+    interrupcao = _interrupcao(holdout)
+    if interrupcao is not None:
+        motivos.append(
+            f"Inválido: rodada interrompida por orçamento, {interrupcao}; as métricas "
+            "cobrem só esse subconjunto parcial."
+        )
+    return motivos
 
 
 def _veredito_estatistico(conf: dict[str, Any]) -> str:
@@ -223,11 +276,7 @@ def _veredito(doc: Documento, ajuste: Rodada, holdout: Rodada | None) -> None:
         return
     veredito = _veredito_estatistico(conf)
     if holdout is not None:
-        invalido = (
-            " Inválido enquanto o `versao_pipeline` do holdout diferir do ajuste."
-            if _versoes_divergem(ajuste, holdout)
-            else ""
-        )
+        invalido = "".join(f" {m}" for m in _invalidez_holdout(ajuste, holdout))
         doc.linhas += ["", f"**Veredito do portão (holdout): {veredito}.**{invalido}"]
     else:
         doc.linhas += [

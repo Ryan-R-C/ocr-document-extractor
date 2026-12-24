@@ -157,6 +157,66 @@ def test_aviso_de_particao_trocada(rodadas: dict[str, dict[str, Any]]) -> None:
     assert "passado como ajuste é da partição `holdout`" in texto
 
 
+def _linha_veredito(texto: str) -> str:
+    return next(x for x in texto.splitlines() if x.startswith("**Veredito do portão (holdout):"))
+
+
+def _interrompida(relatorio: dict[str, Any], processados: int, previstos: int) -> dict[str, Any]:
+    """Rodada cortada pelo teto de orçamento, com o bloco que o executor grava."""
+    r = copy.deepcopy(relatorio)
+    r["execucao"]["orcamento"] = {
+        "limite_brl": 1.0,
+        "estimativa_alta_brl": 0.9,
+        "estimativa_central_brl": 0.6,
+        "custo_medido_brl": 1.2,
+        "chamadas_medidas": 7,
+        "chamadas_recusadas": 2,
+        "interrompida": True,
+        "documentos_processados": processados,
+        "documentos_previstos": previstos,
+    }
+    return r
+
+
+def test_holdout_interrompido_por_orcamento_invalida_o_veredito(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    holdout = _interrompida(rodadas["holdout"], processados=3, previstos=5)
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    linha = _linha_veredito(texto)
+    assert "Inválido" in linha and "orçamento" in linha and "3 de 5" in linha
+    assert len(avisos) == 1
+    assert "orçamento" in avisos[0] and "3 de 5" in avisos[0] and "holdout" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+def test_ajuste_interrompido_por_orcamento_so_avisa(rodadas: dict[str, dict[str, Any]]) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    ajuste = _interrompida(rodadas["ajuste"], processados=4, previstos=9)
+
+    texto, avisos = portao.gerar(ajuste, rodadas["holdout"], [rodadas["baseline"]])
+
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert len(avisos) == 1
+    assert "orçamento" in avisos[0] and "4 de 9" in avisos[0] and "ajuste" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+def test_holdout_da_particao_de_ajuste_invalida_o_veredito(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["execucao"]["particao"] = "ajuste"
+
+    texto, _ = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    linha = _linha_veredito(texto)
+    assert "Inválido" in linha and "partição `ajuste`" in linha
+    assert "versao_pipeline" not in linha
+
+
 def test_casos_com_proposta_a_escrever(rodadas: dict[str, dict[str, Any]]) -> None:
     texto, _ = portao.gerar(_caso(rodadas["ajuste"]))
 
