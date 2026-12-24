@@ -73,6 +73,19 @@ casos do diagnóstico com a coluna "Proposta de correção" e o efeito das opç�
 `NAO_VERIFICAVEL` e `AUSENTE`. Análise, próximos passos e as propostas ficam marcados
 `_a escrever_`. Um `relatorio.json` antigo sem alguma chave tem a seção omitida, com aviso.
 
+**Invalid verdict and warnings.** The holdout verdict line keeps the statistical result but
+adds an "Inválido" sentence for each reason the number cannot close the gate: the holdout's
+`versao_pipeline` differs from the tuning run's; the report passed as `--holdout` is from
+another partition (`execucao.particao` is not `holdout`); or the run was cut short by the
+budget cap (`execucao.orcamento.interrompida`), with the processed and expected counts
+(originals plus erased-field variants). For the tuning and holdout runs, the draft also
+warns, in the document and on stderr, when: the run was cut short by the budget (for the
+tuning run this warning is the only effect); the erased-field test did not run
+(`execucao.variantes` is 0 and `execucao.campo_apagado_pulados_sem_caixa` is above 0, so the
+hallucination target was checked without it); or documents or variants ended in
+`ERRO_PROVIDER`, which leaves them out of the verdict without counting as escaped errors or
+hallucinations. These warnings do not change the verdict.
+
 ### Estimativa de custo e orçamento
 
 `--estimar` não chama nenhum provider (nem monta a esteira): lê o manifesto e o tamanho das
