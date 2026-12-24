@@ -179,6 +179,16 @@ def test_preserva_versao_pipeline_com_hashes_so_de_digitos(settings, monkeypatch
     assert mascarar_texto("x:12345678") == "x:***"
 
 
+def test_protecao_de_hash_nao_abre_brecha_na_versao_nem_depois_do_prompt() -> None:
+    """The protected slot is the real shape only: digits in a long "version" or an 8-digit
+    value not followed by the next label of `versao_pipeline` are still masked."""
+    cpf = "".join(c for c in CPF if c.isdigit())
+    assert cpf not in mascarar_texto(f"+regras:{cpf}-00000000")
+    assert "1990" not in mascarar_texto("+regras:12.03.1990-abcdef12")
+    assert "12031990" not in mascarar_texto("x+prompt:12031990")
+    assert "12345678" not in mascarar_texto("x+prompt:12345678-9")
+
+
 def test_rota_recusada_com_cpf_colado_e_mascarada(settings, servico) -> None:
     """`rota` of `autenticacao_recusada` is caller-supplied: a CPF or a date glued to a letter
     in the path is masked, and an id in the path is kept."""
