@@ -70,13 +70,13 @@ class Rodada:
 
 @dataclass
 class Documento:
-    """Acumula as linhas e os avisos (chave ausente, rodada incompleta)."""
+    """Collects the lines and the warnings (missing key, incomplete run)."""
 
     linhas: list[str] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
 
     def avisar(self, aviso: str) -> None:
-        """Aviso no documento e na saída de erro."""
+        """Warning both in the document and on stderr."""
         self.avisos.append(aviso)
         self.linhas += ["", f"> **Aviso:** {aviso}"]
 
@@ -161,7 +161,7 @@ def _cabecalho(
 
 
 def _interrupcao(r: Rodada) -> str | None:
-    """`P de N documentos processados` quando o teto de orçamento cortou a rodada."""
+    """`P de N documentos processados` when the budget cap cut the run short."""
     orcamento = r.execucao.get("orcamento")
     if not isinstance(orcamento, dict) or not orcamento.get("interrompida"):
         return None
@@ -172,9 +172,9 @@ def _interrupcao(r: Rodada) -> str | None:
 
 
 def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
-    """Avisa o que deixou documentos ou testes fora das métricas da rodada.
+    """Warns about what left documents or tests out of the run's metrics.
 
-    Só avisa: a regra que torna o veredito inválido fica em `_invalidez_holdout`.
+    Warnings only: the rule that makes the verdict invalid lives in `_invalidez_holdout`.
     """
     for r in rodadas:
         interrupcao = _interrupcao(r)
@@ -223,7 +223,7 @@ def _versoes_divergem(ajuste: Rodada, holdout: Rodada | None) -> bool:
 
 
 def _invalidez_holdout(ajuste: Rodada, holdout: Rodada) -> list[str]:
-    """Motivos que tiram a validade do veredito do holdout (frases prontas)."""
+    """Reasons the holdout verdict is invalid, as ready-made sentences."""
     motivos = []
     if _versoes_divergem(ajuste, holdout):
         motivos.append("Inválido enquanto o `versao_pipeline` do holdout diferir do ajuste.")

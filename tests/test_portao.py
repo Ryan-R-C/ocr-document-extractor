@@ -162,7 +162,7 @@ def _linha_veredito(texto: str) -> str:
 
 
 def _interrompida(relatorio: dict[str, Any], processados: int, previstos: int) -> dict[str, Any]:
-    """Rodada cortada pelo teto de orçamento, com o bloco que o executor grava."""
+    """Run cut short by the budget cap, with the block the executor writes."""
     r = copy.deepcopy(relatorio)
     r["execucao"]["orcamento"] = {
         "limite_brl": 1.0,
@@ -221,7 +221,7 @@ def test_aviso_sem_teste_do_campo_apagado(rodadas: dict[str, dict[str, Any]]) ->
     holdout = copy.deepcopy(rodadas["holdout"])
     holdout["execucao"]["variantes"] = 0
     holdout["execucao"]["campo_apagado_pulados_sem_caixa"] = 6
-    # Pulos parciais com variantes geradas: o teste rodou, sem aviso.
+    # Some fields skipped but variants generated: the test ran, so no warning.
     ajuste = copy.deepcopy(rodadas["ajuste"])
     assert ajuste["execucao"]["variantes"] > 0
     ajuste["execucao"]["campo_apagado_pulados_sem_caixa"] = 2
