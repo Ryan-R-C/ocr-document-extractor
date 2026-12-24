@@ -54,14 +54,10 @@ class RespostaNaoUtilizavel(ErroProvider):
     """Resposta incompleta, recusada pelo modelo ou com JSON inválido."""
 
 
-# Size of the `erro` column of `chamadas_provider`.
-_ERRO_MAX = 200
-
-
 def _nao_utilizavel(motivo: str, metricas: MetricasChamada) -> RespostaNaoUtilizavel:
     """The response arrived, so the provider billed it even though it is unusable: the error
     carries its metrics, marked as a call without a usable response."""
-    cobrada = replace(metricas, sucesso=False, erro=motivo[:_ERRO_MAX])
+    cobrada = replace(metricas, sucesso=False, erro=motivo)
     return RespostaNaoUtilizavel(motivo, chamadas=(cobrada,))
 
 

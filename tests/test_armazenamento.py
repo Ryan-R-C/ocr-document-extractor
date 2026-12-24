@@ -302,6 +302,35 @@ def test_resposta_fora_do_schema_fica_registrada_sem_resposta_utilizavel(
     assert float(visual.custo_brl) == pytest.approx(0.02)
 
 
+def test_erro_da_chamada_e_cortado_no_tamanho_da_coluna(repositorio) -> None:
+    """Any adapter's reason fits: the cut happens where the row is written."""
+    from decimal import Decimal
+
+    from sqlalchemy import String
+
+    from app.armazenamento.modelos import TAMANHO_ERRO_CHAMADA
+    from app.providers.interfaces import MetricasChamada
+
+    agora = datetime.now(UTC)
+    processamento = Processamento(
+        id="id-erro-longo",
+        tipo_documento="CPF",
+        versao_pipeline="versao",
+        status="ERRO_PROVIDER",
+        http_status=502,
+        custo_brl=Decimal(0),
+        recebido_em=agora,
+    )
+    longa = MetricasChamada("x", "m", "leitura_visual", sucesso=False, erro="r" * 300)
+    curta = MetricasChamada("x", "m", "leitura_texto", sucesso=False, erro="curta")
+    repositorio.registrar(processamento, [longa, curta])
+    erros = {c.etapa: c.erro for c in _todos(repositorio, ChamadaProvider)}
+    assert erros == {"leitura_visual": "r" * TAMANHO_ERRO_CHAMADA, "leitura_texto": "curta"}
+    tipo = ChamadaProvider.__table__.c.erro.type
+    assert isinstance(tipo, String)
+    assert tipo.length == TAMANHO_ERRO_CHAMADA
+
+
 def test_prefixos() -> None:
     assert retencao.prefixo_artefatos(timedelta(hours=8)) == "ttl-8h"
     assert retencao.prefixo_artefatos(timedelta(hours=16)) == "ttl-16h"

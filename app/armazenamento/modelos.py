@@ -20,6 +20,9 @@ from decimal import Decimal
 from sqlalchemy import DateTime, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+# Length of `chamadas_provider.erro`: the repository cuts longer reasons from any adapter.
+TAMANHO_ERRO_CHAMADA = 200
+
 
 class Base(DeclarativeBase):
     pass
@@ -83,7 +86,7 @@ class ChamadaProvider(Base):
     custo_brl: Mapped[Decimal] = mapped_column(Numeric(14, 8))
     latencia_ms: Mapped[float] = mapped_column(Numeric(12, 3))
     sucesso: Mapped[int] = mapped_column(Integer)
-    erro: Mapped[str | None] = mapped_column(String(200))
+    erro: Mapped[str | None] = mapped_column(String(TAMANHO_ERRO_CHAMADA))
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 

@@ -298,6 +298,17 @@ def test_resposta_nao_utilizavel_leva_o_custo_cobrado(bruta, motivo) -> None:
     assert cobrada.erro is not None and motivo in cobrada.erro
 
 
+def test_adaptador_nao_corta_o_motivo() -> None:
+    """The length of the stored reason is the storage's business, not the adapter's."""
+    bruta = resposta_gravada(status="incomplete")
+    bruta["incomplete_details"] = {"reason": "r" * 300}
+    adaptador, _ = leitor(Servidor())
+    with pytest.raises(RespostaNaoUtilizavel) as erro:
+        adaptador.interpretar_resposta(bruta, pedido())
+    (cobrada,) = erro.value.chamadas
+    assert cobrada.erro == "resposta não concluída: " + "r" * 300
+
+
 def test_imagem_acima_do_limite_e_recusada_antes_de_enviar() -> None:
     servidor = Servidor()
     adaptador, _ = leitor(
