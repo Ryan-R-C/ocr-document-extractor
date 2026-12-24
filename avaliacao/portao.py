@@ -172,7 +172,7 @@ def _interrupcao(r: Rodada) -> str | None:
 
 
 def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
-    """Avisa o que deixou documentos fora das métricas da rodada.
+    """Avisa o que deixou documentos ou testes fora das métricas da rodada.
 
     Só avisa: a regra que torna o veredito inválido fica em `_invalidez_holdout`.
     """
@@ -188,6 +188,25 @@ def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
             doc.avisar(
                 f"Rodada {r.rotulo} interrompida por orçamento: {interrupcao} (originais e "
                 f"variantes do campo apagado); {efeito}."
+            )
+        pulados = int(r.execucao.get("campo_apagado_pulados_sem_caixa") or 0)
+        if r.execucao.get("variantes") == 0 and pulados > 0:
+            doc.avisar(
+                f"O teste do campo apagado não rodou em {r.rotulo}: 0 variantes geradas, "
+                f"{pulados} campo(s) pulado(s) por falta de caixa no gabarito. A meta de "
+                "alucinação em críticos aprovados fica sem esse teste; para rodá-lo, ponha "
+                "caixas no gabarito ou `usar_ocr_sem_caixa = true` na seção "
+                "`[campo_apagado]` da rodada."
+            )
+        erros_docs = int(r.metricas.get("geral", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0)
+        erros_var = int(
+            r.metricas.get("campo_apagado", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0
+        )
+        if erros_docs or erros_var:
+            doc.avisar(
+                f"{erros_docs} documento(s) e {erros_var} variante(s) do campo apagado de "
+                f"{r.rotulo} terminaram com erro de provider e ficaram fora do veredito: não "
+                "contam como erro escapado nem como alucinação."
             )
 
 

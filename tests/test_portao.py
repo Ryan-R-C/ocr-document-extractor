@@ -217,6 +217,39 @@ def test_holdout_da_particao_de_ajuste_invalida_o_veredito(
     assert "versao_pipeline" not in linha
 
 
+def test_aviso_sem_teste_do_campo_apagado(rodadas: dict[str, dict[str, Any]]) -> None:
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["execucao"]["variantes"] = 0
+    holdout["execucao"]["campo_apagado_pulados_sem_caixa"] = 6
+    # Pulos parciais com variantes geradas: o teste rodou, sem aviso.
+    ajuste = copy.deepcopy(rodadas["ajuste"])
+    assert ajuste["execucao"]["variantes"] > 0
+    ajuste["execucao"]["campo_apagado_pulados_sem_caixa"] = 2
+
+    texto, avisos = portao.gerar(ajuste, holdout, [rodadas["baseline"]])
+
+    assert len(avisos) == 1
+    assert "campo apagado" in avisos[0] and "holdout" in avisos[0] and "6" in avisos[0]
+    assert "usar_ocr_sem_caixa" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+def test_aviso_de_erro_de_provider_sem_mudar_o_veredito(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["metricas"]["geral"]["desfechos"]["ERRO_PROVIDER"] = 2
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert "Inválido" not in _linha_veredito(texto)
+    assert len(avisos) == 1
+    assert "erro de provider" in avisos[0] and "2" in avisos[0] and "holdout" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
 def test_casos_com_proposta_a_escrever(rodadas: dict[str, dict[str, Any]]) -> None:
     texto, _ = portao.gerar(_caso(rodadas["ajuste"]))
 
