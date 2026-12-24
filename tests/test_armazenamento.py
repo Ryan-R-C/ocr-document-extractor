@@ -240,6 +240,43 @@ def test_falha_de_auditoria_nao_bloqueia_resposta(
     assert proc.chave_cache is None  # sem pacote, não entra no cache
 
 
+def test_falha_do_provider_registra_o_custo_da_resposta_cobrada(
+    settings, repositorio, objetos, gravar, monkeypatch
+) -> None:
+    """The provider billed an incomplete response and the extraction fails (502): the cost
+    still reaches the processing record, its call rows and the audit package."""
+    from app.providers import fabrica
+    from tests.test_openai import Servidor, leitor, resposta_gravada
+
+    adaptador, _ = leitor(Servidor((200, resposta_gravada(status="incomplete", saida=900))))
+    config = settings.model_copy(update={"leitor_visual_provider": "openai"})
+    monkeypatch.setattr(fabrica, "_visual", lambda nome, s: adaptador)
+    cliente = montar_cliente(
+        config, ServicoExtracao(config, criar_esteira(config), repositorio, objetos)
+    )
+    conteudo = imagem_png(9)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    resposta = cliente.post(
+        "/v1/extracoes", json={"tipo_documento": "CPF", "imagem_base64": b64(conteudo)}
+    )
+    assert resposta.status_code == 502
+    assert resposta.json()["erro"] == "PROVIDER_INDISPONIVEL"
+
+    id_proc = resposta.json()["id_processamento"]
+    custo = (3420 * 1 + 900 * 5) / 1e6 * 5.40
+    proc = repositorio.obter(id_proc)
+    assert proc.status == "ERRO_PROVIDER"
+    assert float(proc.custo_brl) == pytest.approx(custo, abs=1e-6)
+    (visual,) = [c for c in _todos(repositorio, ChamadaProvider) if c.etapa == "leitura_visual"]
+    assert visual.processamento_id == id_proc
+    assert (visual.tokens_entrada, visual.tokens_saida) == (3420, 900)
+    assert float(visual.custo_brl) == pytest.approx(custo, abs=1e-6)
+    assert visual.sucesso == 0 and "max_output_tokens" in (visual.erro or "")
+    manifesto = json.loads(objetos.ler(f"{proc.prefixo_pacote}/auditoria.json"))
+    assert manifesto["custo_brl"] == pytest.approx(custo)
+    assert [c["etapa"] for c in manifesto["chamadas"] if not c["sucesso"]] == ["leitura_visual"]
+
+
 def test_prefixos() -> None:
     assert retencao.prefixo_artefatos(timedelta(hours=8)) == "ttl-8h"
     assert retencao.prefixo_artefatos(timedelta(hours=16)) == "ttl-16h"

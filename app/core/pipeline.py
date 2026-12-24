@@ -14,7 +14,7 @@ import asyncio
 import hashlib
 import io
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -117,6 +117,8 @@ class Rastro:
     preparados: dict[str, CampoPreparado] = field(default_factory=dict)
     validacao: ResultadoValidacao | None = None
     decisao: Decisao | None = None
+    # Every provider call made for the document, billed or not, including those whose
+    # response was unusable and those of a processing that failed: `custo_brl` sums them.
     chamadas: list[MetricasChamada] = field(default_factory=list)
     tempos_ms: dict[str, float] = field(default_factory=dict)
     stubs: list[str] = field(default_factory=list)
@@ -385,8 +387,7 @@ class Esteira:
                 modelo_principal=leitura_visual.metricas.modelo,
             )
             for r in rastro.releituras.values():
-                if r.releitura is not None:
-                    rastro.chamadas.append(r.releitura.metricas)
+                rastro.chamadas.extend(r.chamadas)
             preparados = mod_decisao.aplicar_releituras(preparados, rastro.releituras)
             rastro.preparados = preparados
 
@@ -449,13 +450,16 @@ class Esteira:
             subtipo=subtipo,
             campo=nome,
         )
+        resposta: RespostaVisual | None = None
         try:
             resposta = await self.deps.leitor_visual.ler(pedido)
             campo = respostas.interpretar_campo(resposta.dados, nome)
         except ImagemRecusadaLocalmente:
             raise ErroProvider("recorte recusado pelo provider") from None
-        except respostas.RespostaInvalida:
-            raise ErroProvider("releitura fora do schema") from None
+        except respostas.RespostaInvalida as erro:
+            # The response arrived outside the schema: billed all the same.
+            cobradas = (resposta.metricas,) if resposta is not None else erro.chamadas
+            raise ErroProvider("releitura fora do schema", chamadas=cobradas) from None
         return Releitura(
             campo=campo, resposta_bruta=resposta.resposta_bruta, metricas=resposta.metricas
         )
@@ -517,7 +521,7 @@ class Esteira:
             # as caixas e o texto valerem na imagem que segue na esteira.
             rastro.leitura_texto_antes_de_girar = texto
             with rastro.cronometro("leitura_texto_de_pe"):
-                texto = await self._chamar(self.deps.leitor_texto.ler(de_pe))
+                texto = await self._chamar(rastro, self.deps.leitor_texto.ler(de_pe))
             rastro.chamadas.append(texto.metricas)
         return leitura, texto
 
@@ -528,7 +532,7 @@ class Esteira:
         imagem; extração com o schema do subtipo em paralelo com o OCR na imagem de pé."""
         pedido = self._pedido(rastro, EtapaVisual.CLASSIFICACAO, imagem, modo)
         with rastro.cronometro("classificacao"):
-            resposta = await self._chamar(self.deps.leitor_visual.ler(pedido))
+            resposta = await self._chamar(rastro, self.deps.leitor_visual.ler(pedido))
         rastro.chamadas.append(resposta.metricas)
         classificacao = self._interpretar(
             lambda: respostas.interpretar_classificacao(
@@ -572,16 +576,18 @@ class Esteira:
             ) from None
 
     @staticmethod
-    async def _chamar[T](coro: Awaitable[T]) -> T:
+    async def _chamar[T](rastro: Rastro, coro: Awaitable[T]) -> T:
         try:
             return await coro
         except ImagemRecusadaLocalmente:
             raise FalhaArquivoGrande.de(
                 MotivoErro.ARQUIVO_GRANDE_DEMAIS, detalhe="limite de imagem do provider"
             ) from None
-        except TempoEsgotadoProvider:
-            raise FalhaTempoEsgotado.de(MotivoErro.TEMPO_ESGOTADO) from None
-        except ErroProvider:
+        except ErroProvider as erro:
+            # The document fails, but what the provider billed stays in the trace.
+            rastro.chamadas.extend(erro.chamadas)
+            if isinstance(erro, TempoEsgotadoProvider):
+                raise FalhaTempoEsgotado.de(MotivoErro.TEMPO_ESGOTADO) from None
             raise FalhaProviderIndisponivel.de(MotivoErro.PROVIDER_INDISPONIVEL) from None
 
     async def _em_paralelo(
@@ -599,6 +605,8 @@ class Esteira:
             finally:
                 tempos[etapa] = (time.perf_counter() - inicio) * 1000
 
+        tarefa_visual: asyncio.Task[RespostaVisual] | None = None
+        tarefa_texto: asyncio.Task[LeituraTexto] | None = None
         try:
             async with asyncio.TaskGroup() as grupo:
                 tarefa_visual = grupo.create_task(cronometrar(visual[0], visual[1]))
@@ -606,6 +614,10 @@ class Esteira:
                     cronometrar("leitura_texto", self.deps.leitor_texto.ler(imagem))
                 )
         except ExceptionGroup as grupo_erros:
+            # The document fails, but every call already billed stays in the trace: the read
+            # that finished before the other failed, and an unusable response that arrived.
+            rastro.chamadas.extend(_cobradas(tarefa_visual, lambda r: (r.metricas,)))
+            rastro.chamadas.extend(_cobradas(tarefa_texto, lambda t: (t.metricas,)))
             if grupo_erros.subgroup(ImagemRecusadaLocalmente) is not None:
                 raise FalhaArquivoGrande.de(
                     MotivoErro.ARQUIVO_GRANDE_DEMAIS, detalhe="limite de imagem do provider"
@@ -617,4 +629,19 @@ class Esteira:
             raise
         finally:
             rastro.tempos_ms.update(tempos)
+        assert tarefa_visual is not None
+        assert tarefa_texto is not None
         return tarefa_visual.result(), tarefa_texto.result()
+
+
+def _cobradas[R](
+    tarefa: asyncio.Task[R] | None, chamadas: Callable[[R], Sequence[MetricasChamada]]
+) -> Sequence[MetricasChamada]:
+    """Calls billed by one read of a parallel step that failed as a whole: those of its
+    result, if it finished, or those its provider error carries."""
+    if tarefa is None or not tarefa.done() or tarefa.cancelled():
+        return ()
+    erro = tarefa.exception()
+    if erro is None:
+        return chamadas(tarefa.result())
+    return erro.chamadas if isinstance(erro, ErroProvider) else ()
