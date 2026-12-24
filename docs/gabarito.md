@@ -155,6 +155,16 @@ qualidade[, particao]`, mais `campo:<nome>` (valor, `AUSENTE` ou `ILEGIVEL`) e, 
 `caixa:<nome>` (`x,y,largura,altura`). Ele nunca altera os originais. Se o gabarito
 existente estiver em outro formato, basta escrever outro leitor para o mesmo manifesto.
 
+**Re-importing a grown batch.** When `--saida` already exists, `importar-csv` merges with it
+(`mesclar_com_anterior` in `avaliacao/importador.py`) instead of starting over. Items are
+matched by sha256, not by path, and keep the partition already assigned; a `particao` in the
+CSV that differs from it is reported as a problem and ignored. Items that did not come from a
+CSV, such as reviewed cases (`origem = "revisao:…"`), are kept, and a CSV row with the same
+image is reported and not added. Previously imported items that are in no CSV any more are
+dropped and listed by `arquivo`, so a row removed on purpose stays removed; if it comes back
+later, it is a new item and is partitioned again. If the existing manifest cannot be read,
+nothing is written (exit code 2).
+
 ## Teste do campo apagado
 
 Para cada item, um campo crítico com valor (escolhido pelo hash; configurável) é borrado
