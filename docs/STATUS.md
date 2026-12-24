@@ -1,6 +1,6 @@
 # Project status
 
-Updated on 2026-12-19. At most 30 lines; the detail lives in `docs/relatorios/` and `docs/decisoes.md`.
+Updated on 2026-12-24 from GitHub. At most 30 lines; the detail lives in `docs/relatorios/` and `docs/decisoes.md`.
 
 ## On main
 
@@ -8,7 +8,8 @@ Updated on 2026-12-19. At most 30 lines; the detail lives in `docs/relatorios/` 
 - Gate 1 (baseline with GPT): **not reached**. Moving on to Phases 2 and 3 this way was accepted (decision 158); the baseline runs on the real ground truth before the Gate 2+3 round.
 - Gate 2+3: only the preliminary report (`docs/relatorios/portao-2-3-preliminar.md`), with 6 real images in the tuning partition: 0 escaped errors and 0 hallucinations in 16 approved critical fields, with no statistical value.
 - API with one key per system (`X-API-Key`; decisions 154 and 159 to 163) and review cases expiring after 30 days (decision 151).
-- The default tests (fakes, no PaddleOCR) pass; CI runs `make lint` and `make test`.
+- Merged on 2026-12-23: robustness fixes and tests from the review round (#12 to #21, #23), the lockfile check in CI (#13), the README cover (#22) and decision 164 (#24: the subtype is not confirmed by the printed title).
+- No open PRs. CI on `main` (`make lint` and `make test`) is green.
 
 ## Main blocker
 
@@ -27,4 +28,4 @@ The real ground truth has 6 images. The gate needs about 1,400 to 2,000 document
 
 ## Trama
 
-- Adopted on 2026-12-18 (PR #8, `trama-agent` plugin). Once the tag `trama-agent-v0.1.0` exists in the trama repository, the owner approves the spec with `/trama-agent:approve spec docs/spec/02-rules.md`.
+- Adopted on 2026-12-23 (#8 on a side branch, brought to `main` by #11). Once the first release tag exists in the trama repository, the owner approves the spec with `/trama-agent:approve spec docs/spec/02-rules.md`.
