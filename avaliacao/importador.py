@@ -31,6 +31,8 @@ class Mesclagem(NamedTuple):
     problemas: list[str]
     removidos: list[str]
     """`arquivo` of each previous item of a CSV read in this run whose row is gone."""
+    remocoes_adiadas: list[str]
+    """The same, when a problem in the run kept them: a clean re-import removes them."""
 
 
 def _valor(texto: str, caixa: str | None) -> ValorGabarito | None:
@@ -101,7 +103,11 @@ def csv_de_origem(item: ItemGabarito) -> str | None:
 
 
 def mesclar_com_anterior(
-    novos: list[ItemGabarito], anteriores: list[ItemGabarito], csvs_lidos: Collection[str]
+    novos: list[ItemGabarito],
+    anteriores: list[ItemGabarito],
+    csvs_lidos: Collection[str],
+    *,
+    houve_problemas: bool = False,
 ) -> Mesclagem:
     """Merges a fresh import with the manifest it replaces. Pure: touches no file.
 
@@ -116,6 +122,9 @@ def mesclar_com_anterior(
       `removidos` only when its origem names a CSV read in this run, so a deliberately
       removed row stays removed. Items from a CSV not read this time, or whose origem names
       no CSV, are kept as they are, partition included.
+    - When any problem was reported in the run (`houve_problemas`, for the CSV reading,
+      or one found here), nothing is dropped: a row that failed to import is not a removed
+      row. The items that would go are listed in `remocoes_adiadas` instead.
 
     Messages carry `arquivo` and partition names only, never field values."""
     lidos = {nome for nome in csvs_lidos if nome}
@@ -144,17 +153,21 @@ def mesclar_com_anterior(
             )
         itens.append(novo.model_copy(update={"particao": anterior.particao}))
 
+    remover = not (houve_problemas or problemas)
     vistos = {i.sha256 for i in novos}
     preservados: list[ItemGabarito] = []
     removidos: list[str] = []
+    adiadas: list[str] = []
     for item in anteriores:
         origem_csv = csv_de_origem(item)
         if origem_csv is None:
             preservados.append(item)
         elif item.sha256 in vistos:
             continue  # replaced by this run's row, partition carried over
-        elif origem_csv in lidos:
+        elif origem_csv in lidos and remover:
             removidos.append(item.arquivo)
         else:
+            if origem_csv in lidos:
+                adiadas.append(item.arquivo)
             preservados.append(item)
-    return Mesclagem([*itens, *preservados], problemas, removidos)
+    return Mesclagem([*itens, *preservados], problemas, removidos, adiadas)

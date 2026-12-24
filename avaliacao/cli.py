@@ -208,6 +208,7 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                 itens.append(item)
         lidos = {c.name for c in arquivos_csv}
         removidos: list[str] = []
+        adiadas: list[str] = []
         if args.saida.exists():
             # Re-import: assigned partitions, review cases and the items of CSVs not read
             # this time survive (invariant 12).
@@ -220,11 +221,15 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                     f"erro: manifesto em --saida ilegível ({local}); nada gravado", file=sys.stderr
                 )
                 return 2
-            itens, problemas_mescla, removidos = mesclar_com_anterior(itens, anteriores, lidos)
+            # A row that failed to import is not a removed row: with problems, drop nothing.
+            itens, problemas_mescla, removidos, adiadas = mesclar_com_anterior(
+                itens, anteriores, lidos, houve_problemas=bool(problemas)
+            )
             problemas += problemas_mescla
         escrever_manifesto(args.saida, itens)
         origens = [csv_de_origem(i) for i in itens]
-        importados = sum(1 for o in origens if o in lidos)
+        # Items kept by skipped removals name a CSV read now, but were not imported now.
+        importados = sum(1 for o in origens if o in lidos) - len(adiadas)
         de_outros_csvs = sum(1 for o in origens if o is not None and o not in lidos)
         outra_origem = sum(1 for o in origens if o is None)
         print(f"{importados} itens importados; {len(problemas)} problemas")
@@ -234,6 +239,11 @@ def main_gabarito(argv: list[str] | None = None) -> int:
             print(f"{de_outros_csvs} itens de CSVs não lidos agora mantidos como estavam")
         if outra_origem:
             print(f"{outra_origem} itens de outra origem mantidos (revisão conferida, por exemplo)")
+        if adiadas:
+            print(
+                f"remoções não aplicadas por causa dos problemas: {len(adiadas)} itens sem "
+                "linha nos CSVs lidos ficaram como estavam; corrija e importe de novo"
+            )
         if removidos:
             print(f"{len(removidos)} itens dos CSVs lidos saíram do manifesto (linha removida):")
             for arquivo in removidos:

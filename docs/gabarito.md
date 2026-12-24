@@ -165,7 +165,10 @@ listed by `arquivo` only when its `origem` names a CSV read in this run, so a ro
 purpose stays removed; if it comes back later, it is a new item and is partitioned again.
 Items imported from a CSV not passed this time (importing only `RG_ANTIGO.csv` into the full
 manifest, for example), or whose `origem` names no CSV, are kept as they are, partition
-included. If the existing manifest cannot be read, nothing is written (exit code 2).
+included. When the run reports any problem (exit code 1), nothing is dropped, because a row
+that failed to import is not a removed row: the output says how many removals were skipped,
+and a clean re-import after fixing the CSV applies them. If the existing manifest cannot be
+read, nothing is written (exit code 2).
 
 ## Teste do campo apagado
 
