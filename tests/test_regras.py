@@ -83,6 +83,13 @@ def troca_ultimo(valor: str) -> str:
     return valor[:-1] + str((int(valor[-1]) + 1) % 10)
 
 
+def aplicada(r: motor.ResultadoValidacao, regra_id: str, campo: str) -> motor.RegraAplicada:
+    """The one evaluation a rule gave a field: `por_campo` aggregates every rule on it."""
+    achadas = [a for a in r.regras_aplicadas if a.id == regra_id and a.campo == campo]
+    assert len(achadas) == 1, achadas
+    return achadas[0]
+
+
 # --- Utilitários de data -------------------------------------------------------------------------
 
 
@@ -164,6 +171,25 @@ def test_rg_sp_com_x() -> None:
         assert not digitos.rg_sp_valido(base + outro)
     # Algum número tem DV X (resto 10): o formato aceita o X só no fim.
     assert any(digitos.dv_rg_sp(f"{n:08d}") == "X" for n in range(10_000_000, 10_000_200))
+
+
+@pytest.mark.parametrize(
+    ("base", "aceito"),
+    [
+        *(pytest.param(str(d) * 8, False, id=f"eight_{d}s_rejected") for d in range(10)),
+        pytest.param("11111112", True, id="seven_equal_and_one_different_accepted"),
+    ],
+)
+def test_rg_sp_com_oito_digitos_iguais_e_dv_que_confere(base: str, aceito: bool) -> None:
+    """With 8 equal digits the weighted sum is 44 * d, a multiple of 11, so the check digit
+    computed here always adds up: only the equal-digits check rejects the number."""
+    numero = base + digitos.dv_rg_sp(base)
+    assert digitos.verificar(Verificador.RG_SP, numero) is aceito
+    defn = definicao(Subtipo.RG_ANTIGO, "numero_rg")
+    assert defn is not None
+    assert digitos.checar_digitos(defn, numero, UF.SP).value == ("VALIDO" if aceito else "INVALIDO")
+    r = validar(Subtipo.RG_ANTIGO, numero_rg=numero, uf_emissao="SP")
+    assert aplicada(r, "rg.numero", "numero_rg").resultado is (V if aceito else INV)
 
 
 @pytest.mark.parametrize(
@@ -302,6 +328,23 @@ def test_datas_futuras_e_anteriores_ao_nascimento() -> None:
     assert r.por_campo["data_nascimento"] is INV
 
 
+@pytest.mark.parametrize(
+    ("dia", "esperado"),
+    [
+        pytest.param(date(1899, 12, 31), INV, id="last_day_before_minimum_year"),
+        pytest.param(date(1900, 1, 1), V, id="first_day_of_minimum_year"),
+        pytest.param(HOJE, V, id="processing_date"),
+        pytest.param(HOJE + timedelta(days=1), INV, id="day_after_processing_date"),
+    ],
+)
+def test_datas_validas_nas_fronteiras(dia: date, esperado: StatusValidacao) -> None:
+    # Expedição with no birth date: no other rule rates the field (on data_nascimento,
+    # datas.idade_plausivel would rate both edges SUSPEITO).
+    r = validar(Subtipo.RG_ANTIGO, data_expedicao=br(dia))
+    assert aplicada(r, "datas.validas", "data_expedicao").resultado is esperado
+    assert r.por_campo["data_expedicao"] is esperado
+
+
 @pytest.mark.parametrize(("anos_atras", "esperado"), [(13, S), (14, V), (120, V), (121, S)])
 def test_idade_plausivel(anos_atras: int, esperado: StatusValidacao) -> None:
     nasc = somar_anos(HOJE, -anos_atras)
@@ -387,6 +430,25 @@ def test_matricula_de_certidao() -> None:
     assert r.por_campo["documento_origem"] is V
 
 
+@pytest.mark.parametrize(
+    ("ano", "esperado", "detalhe"),
+    [
+        pytest.param(HOJE.year, V, "matricula", id="processing_year"),
+        pytest.param(HOJE.year + 1, S, "ano_do_registro", id="year_after_processing"),
+    ],
+)
+def test_matricula_com_ano_do_registro_depois_do_processamento(
+    ano: int, esperado: StatusValidacao, detalhe: str
+) -> None:
+    r = validar(
+        Subtipo.RG_ANTIGO, documento_origem=_matricula(ano=ano), data_nascimento="01/02/1990"
+    )
+    a = aplicada(r, "rg.matricula_certidao", "documento_origem")
+    # The detail pins the branch: a check-digit or código 55 failure is SUSPEITO too.
+    assert (a.resultado, a.detalhe) == (esperado, detalhe)
+    assert r.por_campo["documento_origem"] is esperado
+
+
 def test_naturalidade_com_e_sem_tabela() -> None:
     vazias = Tabelas(orgaos={}, municipios=None, cbo=None, versoes={})
     sem = validar(Subtipo.RG_ANTIGO, tabelas=vazias, naturalidade="SAO PAULO - SP")
@@ -461,6 +523,67 @@ def test_cin_validade_um_dia_antes_dos_12() -> None:
         validade=br(somar_anos(expedicao, 10)),
     )
     assert r.por_campo["validade"] is S
+
+
+def _cin_validade(nascimento: date, expedicao: date, validade: date) -> motor.RegraAplicada:
+    r = validar(
+        Subtipo.CIN,
+        data_nascimento=br(nascimento),
+        data_expedicao=br(expedicao),
+        validade=br(validade),
+    )
+    return aplicada(r, "cin.validade", "validade")
+
+
+@pytest.mark.parametrize(
+    ("dias", "esperado", "detalhe"),
+    [
+        pytest.param(-32, S, "prazo_esperado_10_anos", id="32_days_early"),
+        pytest.param(-31, V, "prazo_10_anos", id="31_days_early"),
+        pytest.param(31, V, "prazo_10_anos", id="31_days_late"),
+        pytest.param(32, S, "prazo_esperado_10_anos", id="32_days_late"),
+    ],
+)
+def test_cin_validade_tolerancia_simetrica_de_31_dias(
+    dias: int, esperado: StatusValidacao, detalhe: str
+) -> None:
+    expedicao = date(2024, 6, 1)
+    nascimento = somar_anos(expedicao, -30)  # 10-year term
+    validade = somar_anos(expedicao, 10) + timedelta(days=dias)
+    a = _cin_validade(nascimento, expedicao, validade)
+    assert (a.resultado, a.detalhe) == (esperado, detalhe)
+
+
+@pytest.mark.parametrize(
+    ("dias", "esperado", "detalhe"),
+    [
+        pytest.param(0, INV, "vence_antes_da_expedicao", id="same_day_as_expedicao"),
+        # One day later it no longer contradicts the expedição; it is only off the term.
+        pytest.param(1, S, "prazo_esperado_10_anos", id="day_after_expedicao"),
+    ],
+)
+def test_cin_validade_no_dia_da_expedicao(
+    dias: int, esperado: StatusValidacao, detalhe: str
+) -> None:
+    expedicao = date(2024, 6, 1)
+    a = _cin_validade(somar_anos(expedicao, -30), expedicao, expedicao + timedelta(days=dias))
+    assert (a.resultado, a.detalhe) == (esperado, detalhe)
+
+
+@pytest.mark.parametrize(
+    ("dias", "esperado", "detalhe"),
+    [
+        pytest.param(-1, NV, "sem_expedicao_ou_nascimento", id="expedicao_day_before_birth"),
+        pytest.param(0, V, "prazo_5_anos", id="expedicao_on_birth_date"),
+    ],
+)
+def test_cin_expedicao_antes_do_nascimento_nao_verifica(
+    dias: int, esperado: StatusValidacao, detalhe: str
+) -> None:
+    nascimento = date(2020, 3, 10)
+    expedicao = nascimento + timedelta(days=dias)
+    a = _cin_validade(nascimento, expedicao, somar_anos(expedicao, 5))
+    assert (a.resultado, a.detalhe) == (esperado, detalhe)
 
 
 def test_cin_validade_sem_expedicao_nao_verifica_e_vencida_sinaliza() -> None:
@@ -571,6 +694,75 @@ def test_cnh_49_anos_com_10_anos_antes_de_2021_e_suspeita() -> None:
     assert _cnh(date(2021, 4, 12), 49, 10) is V
 
 
+def _teto_cnh(nascimento: date, emissao: date, validade: date) -> motor.RegraAplicada:
+    r = validar(
+        Subtipo.CNH,
+        data_nascimento=br(nascimento),
+        data_emissao=br(emissao),
+        validade=br(validade),
+    )
+    return aplicada(r, "cnh.validade_teto", "validade")
+
+
+# The emissão date picks the version: Lei 14.071 from 12/04/2021, the CTB before it.
+VERSOES_TETO_CNH = [
+    pytest.param(date(2021, 4, 12), "2021", id="v2021"),
+    pytest.param(date(2021, 4, 11), "1998", id="v1998"),
+]
+
+
+@pytest.mark.parametrize(
+    ("dias", "esperado"),
+    [pytest.param(31, V, id="31_days_over"), pytest.param(32, S, id="32_days_over")],
+)
+@pytest.mark.parametrize(
+    ("emissao", "versao", "anos", "teto"),
+    [
+        pytest.param(date(2021, 4, 12), "2021", 69, 10, id="v2021-10_years"),
+        pytest.param(date(2021, 4, 12), "2021", 70, 3, id="v2021-3_years"),
+        pytest.param(date(2021, 4, 11), "1998", 65, 5, id="v1998-5_years"),
+        pytest.param(date(2021, 4, 11), "1998", 66, 3, id="v1998-3_years"),
+    ],
+)
+def test_teto_da_cnh_tolerancia_de_31_dias(
+    emissao: date, versao: str, anos: int, teto: int, dias: int, esperado: StatusValidacao
+) -> None:
+    validade = somar_anos(emissao, teto) + timedelta(days=dias)
+    a = _teto_cnh(somar_anos(emissao, -anos), emissao, validade)
+    detalhe = f"teto_{teto}_anos" if esperado is V else f"acima_do_teto_{teto}_anos"
+    assert (a.versao, a.resultado, a.detalhe) == (versao, esperado, detalhe)
+
+
+@pytest.mark.parametrize(
+    ("dias", "esperado"),
+    [pytest.param(0, INV, id="same_day_as_emissao"), pytest.param(1, V, id="day_after_emissao")],
+)
+@pytest.mark.parametrize(("emissao", "versao"), VERSOES_TETO_CNH)
+def test_teto_da_cnh_validade_no_dia_da_emissao(
+    emissao: date, versao: str, dias: int, esperado: StatusValidacao
+) -> None:
+    a = _teto_cnh(somar_anos(emissao, -30), emissao, emissao + timedelta(days=dias))
+    assert (a.versao, a.resultado) == (versao, esperado)
+    assert (a.detalhe == "vence_antes_da_emissao") is (esperado is INV)
+
+
+@pytest.mark.parametrize(
+    ("dias", "esperado"),
+    [
+        pytest.param(-1, NV, id="emissao_day_before_birth"),
+        pytest.param(0, V, id="emissao_on_birth_date"),
+    ],
+)
+@pytest.mark.parametrize(("emissao", "versao"), VERSOES_TETO_CNH)
+def test_teto_da_cnh_emissao_antes_do_nascimento_nao_verifica(
+    emissao: date, versao: str, dias: int, esperado: StatusValidacao
+) -> None:
+    nascimento = emissao - timedelta(days=dias)
+    a = _teto_cnh(nascimento, emissao, somar_anos(emissao, 1))
+    assert (a.versao, a.resultado) == (versao, esperado)
+    assert (a.detalhe == "sem_nascimento") is (esperado is NV)
+
+
 def test_cnh_sem_emissao_nao_verifica_a_validade() -> None:
     r = validar(Subtipo.CNH, validade="01/01/2030", data_nascimento="01/01/1990")
     assert r.por_campo["validade"] is NV
@@ -609,6 +801,25 @@ def test_primeira_habilitacao_aos_18(anos: int, esperado: StatusValidacao) -> No
     assert r.por_campo["primeira_habilitacao"] is S
 
 
+@pytest.mark.parametrize(
+    ("dias", "esperado"),
+    [pytest.param(0, V, id="same_day_as_emissao"), pytest.param(1, S, id="day_after_emissao")],
+)
+def test_primeira_habilitacao_no_dia_da_emissao(dias: int, esperado: StatusValidacao) -> None:
+    nascimento = date(1990, 5, 10)
+    emissao = somar_anos(nascimento, 30)
+    r = validar(
+        Subtipo.CNH,
+        data_nascimento=br(nascimento),
+        data_emissao=br(emissao),
+        primeira_habilitacao=br(emissao + timedelta(days=dias)),
+    )
+    a = aplicada(r, "cnh.primeira_habilitacao", "primeira_habilitacao")
+    assert a.resultado is esperado
+    assert (a.detalhe == "depois_da_emissao") is (esperado is S)
+    assert r.por_campo["primeira_habilitacao"] is esperado
+
+
 # --- CTPS ----------------------------------------------------------------------------------------
 
 
@@ -626,6 +837,33 @@ def test_ctps_fisica_numero_e_serie(
     r = validar(Subtipo.CTPS_FISICA, numero_ctps=numero, serie_ctps=serie, uf_ctps="SP")
     assert r.por_campo["numero_ctps"] is esperado_numero
     assert r.por_campo["serie_ctps"] is esperado_serie
+
+
+@pytest.mark.parametrize(
+    ("campo", "tamanho", "esperado", "detalhe"),
+    [
+        # Número: 7 digits; 5 or 6 in old models.
+        pytest.param("numero_ctps", 4, S, "", id="numero-4_digits"),
+        pytest.param("numero_ctps", 5, V, "modelo_antigo", id="numero-5_digits"),
+        pytest.param("numero_ctps", 6, V, "modelo_antigo", id="numero-6_digits"),
+        pytest.param("numero_ctps", 7, V, "", id="numero-7_digits"),
+        pytest.param("numero_ctps", 8, S, "", id="numero-8_digits"),
+        # Série: 4 digits; 3 or 5 in old models.
+        pytest.param("serie_ctps", 2, S, "", id="serie-2_digits"),
+        pytest.param("serie_ctps", 3, V, "modelo_antigo", id="serie-3_digits"),
+        pytest.param("serie_ctps", 4, V, "", id="serie-4_digits"),
+        pytest.param("serie_ctps", 5, V, "modelo_antigo", id="serie-5_digits"),
+        pytest.param("serie_ctps", 6, S, "", id="serie-6_digits"),
+    ],
+)
+def test_ctps_fisica_tamanho_do_numero_e_da_serie(
+    campo: str, tamanho: int, esperado: StatusValidacao, detalhe: str
+) -> None:
+    valores: dict[str, Any] = {campo: "".join(str((i + 3) % 10) for i in range(tamanho))}
+    r = validar(Subtipo.CTPS_FISICA, uf_ctps="SP", **valores)
+    a = aplicada(r, "ctps_fisica.numero_serie", campo)
+    assert (a.resultado, a.detalhe) == (esperado, detalhe)
+    assert r.por_campo[campo] is esperado
 
 
 def test_ctps_fisica_confere_numero_e_serie_com_o_cpf() -> None:
