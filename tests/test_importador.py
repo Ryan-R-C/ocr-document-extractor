@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from avaliacao import sintetico
 from avaliacao.cli import main_gabarito
@@ -332,6 +333,35 @@ def test_mesma_imagem_com_dois_nomes_em_particoes_diferentes_nao_troca(
     assert saida.splitlines()[0] == f"{len(todos) + 1} itens importados; 0 problemas"
 
 
+def test_imagem_digitalizada_de_novo_mantem_a_particao(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifesto, todos = _gabarito_particionado(tmp_path, 12)
+    antes = {i.arquivo: i for i in ler_manifesto(manifesto)}
+    # The image is saved again with one pixel changed; the CSV stays as it is.
+    redigitalizada = todos[4]
+    caminho = manifesto.parent / redigitalizada.arquivo
+    with Image.open(caminho) as original:
+        imagem = original.convert("RGB")
+    pixel = imagem.getpixel((0, 0))
+    assert isinstance(pixel, tuple)
+    imagem.putpixel((0, 0), tuple(255 - c for c in pixel))
+    imagem.save(caminho)
+    assert sha256_arquivo(caminho) != redigitalizada.sha256
+
+    capsys.readouterr()
+    codigo = _importar(tmp_path / "gabarito.csv", manifesto.parent, manifesto, "--remover-ausentes")
+    saida = capsys.readouterr().out
+    assert codigo == 0
+    depois = {i.arquivo: i for i in ler_manifesto(manifesto)}
+    assert set(depois) == set(antes)
+    assert depois[redigitalizada.arquivo].sha256 == sha256_arquivo(caminho)
+    assert {a: i.particao for a, i in depois.items()} == {a: i.particao for a, i in antes.items()}
+    assert "saíram do manifesto" not in saida
+    assert f"imagem mudou: {redigitalizada.arquivo}; partição mantida" in saida.splitlines()
+    assert main_gabarito(["validar", "--manifesto", str(manifesto)]) == 0
+
+
 def _item(arquivo: str, sha: str, particao: str | None, origem: str) -> ItemGabarito:
     return ItemGabarito.model_validate(
         {
@@ -416,6 +446,31 @@ def test_mescla_nao_some_com_item_repetido_sem_linha() -> None:
     # b.png has no row: kept and listed, not swallowed by a.png's row.
     assert [i.arquivo for i in resultado.itens] == ["a.png", "b.png"]
     assert resultado.sem_linha == ["b.png"]
+
+
+def test_mescla_imagem_nova_no_mesmo_arquivo_leva_a_particao() -> None:
+    anteriores = [_item("a.png", "a" * 64, "holdout", "importado:g.csv")]
+    novos = [_item("a.png", "b" * 64, None, "importado:g.csv")]
+    resultado = mesclar_com_anterior(novos, anteriores, {"g.csv"}, remover_ausentes=True)
+    assert [(i.sha256, i.particao) for i in resultado.itens] == [("b" * 64, "holdout")]
+    assert resultado.imagens_mudaram == ["a.png"]
+    assert resultado.problemas == [] and resultado.removidos == []
+
+
+def test_mescla_arquivos_trocados_casam_pela_imagem() -> None:
+    # The two files swapped contents: each row follows its image, not its name.
+    a = _item("a.png", "a" * 64, "ajuste", "importado:g.csv")
+    b = _item("b.png", "b" * 64, "holdout", "importado:g.csv")
+    novos = [
+        _item("a.png", "b" * 64, None, "importado:g.csv"),
+        _item("b.png", "a" * 64, None, "importado:g.csv"),
+    ]
+    resultado = mesclar_com_anterior(novos, [a, b], {"g.csv"}, remover_ausentes=True)
+    assert [(i.arquivo, i.particao) for i in resultado.itens] == [
+        ("a.png", "holdout"),
+        ("b.png", "ajuste"),
+    ]
+    assert resultado.imagens_mudaram == [] and resultado.removidos == []
 
 
 def test_mescla_nao_descarta_em_silencio_item_com_a_imagem_de_um_caso_de_revisao() -> None:

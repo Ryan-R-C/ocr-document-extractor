@@ -34,6 +34,8 @@ class Mesclagem(NamedTuple):
     replaced, removed because the caller asked for it (`remover_ausentes`)."""
     sem_linha: list[str]
     """The same items, kept: without `remover_ausentes`, or because the run had problems."""
+    imagens_mudaram: list[str]
+    """`arquivo` of each row whose image changed (a re-scan); it keeps the old partition."""
 
 
 def _valor(texto: str, caixa: str | None) -> ValorGabarito | None:
@@ -121,6 +123,9 @@ def mesclar_com_anterior(
       sha256 alone (a renamed file), and the matched item's `particao` is carried over. A CSV
       partition that differs from the assigned one is a problem, and the assigned one stays:
       a partition is assigned once and never changes.
+    - A row whose image no old item has falls back to the old imported item with the same
+      `arquivo` (a re-scan): it takes that item's partition, replaces it and is listed in
+      `imagens_mudaram`.
     - When the old items with a row's image are in different partitions and the row's
       `arquivo` is none of theirs, the row is a problem and is not added; each old item
       stays as it is. A row with the image of old items that are all matched already (an
@@ -146,10 +151,12 @@ def mesclar_com_anterior(
             mantido_por_sha.setdefault(item.sha256, item)  # the first one wins
     por_chave: dict[tuple[str, str], int] = {}
     por_sha: dict[str, list[int]] = {}
+    por_arquivo: dict[str, int] = {}
     for n in importados:
         item = anteriores[n]
         por_chave.setdefault((item.sha256, item.arquivo), n)
         por_sha.setdefault(item.sha256, []).append(n)
+        por_arquivo.setdefault(item.arquivo, n)
 
     problemas: list[str] = []
     recusados: set[int] = set()  # rows not added
@@ -189,6 +196,16 @@ def mesclar_com_anterior(
         else:
             casados[r] = livre
             substituidos.add(livre)
+    # Last, an image no old item has, at the path of an old item: a re-scan.
+    mudaram: list[str] = []
+    for r, novo in enumerate(novos):
+        if r in recusados or r in casados or novo.sha256 in por_sha:
+            continue
+        mesmo_arquivo = por_arquivo.get(novo.arquivo)
+        if mesmo_arquivo is not None and mesmo_arquivo not in substituidos:
+            casados[r] = mesmo_arquivo
+            substituidos.add(mesmo_arquivo)
+            mudaram.append(novo.arquivo)
 
     itens: list[ItemGabarito] = []
     for r, novo in enumerate(novos):
@@ -221,4 +238,4 @@ def mesclar_com_anterior(
             if origem_csv in lidos:
                 sem_linha.append(item.arquivo)
             preservados.append(item)
-    return Mesclagem([*itens, *preservados], problemas, removidos, sem_linha)
+    return Mesclagem([*itens, *preservados], problemas, removidos, sem_linha, mudaram)
