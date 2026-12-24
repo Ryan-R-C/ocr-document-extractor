@@ -303,6 +303,35 @@ def test_remover_ausentes_tira_a_linha_removida(
     assert main_gabarito(["validar", "--manifesto", str(manifesto)]) == 0
 
 
+def test_mesma_imagem_com_dois_nomes_em_particoes_diferentes_nao_troca(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=4)
+    manifesto = dir_gabarito / "importado.jsonl"
+    # The same image saved under a second name, with its own row.
+    copia = todos[0].model_copy(update={"arquivo": "imagens/copia.png"})
+    shutil.copyfile(dir_gabarito / todos[0].arquivo, dir_gabarito / copia.arquivo)
+    _escrever_csv(tmp_path / "gabarito.csv", [*todos, copia])
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0
+    # The two names ended up in different partitions.
+    lado = {todos[0].arquivo: "ajuste", copia.arquivo: "holdout"}
+    escrever_manifesto(
+        manifesto,
+        [
+            i.model_copy(update={"particao": lado.get(i.arquivo, "ajuste")})
+            for i in ler_manifesto(manifesto)
+        ],
+    )
+    antes = {i.arquivo: i.particao for i in ler_manifesto(manifesto)}
+
+    capsys.readouterr()
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0
+    saida = capsys.readouterr().out
+    assert {i.arquivo: i.particao for i in ler_manifesto(manifesto)} == antes
+    assert saida.splitlines()[0] == f"{len(todos) + 1} itens importados; 0 problemas"
+
+
 def _item(arquivo: str, sha: str, particao: str | None, origem: str) -> ItemGabarito:
     return ItemGabarito.model_validate(
         {
@@ -335,6 +364,58 @@ def test_mescla_nao_duplica_imagem_de_caso_de_revisao() -> None:
     assert resultado.itens == [revisado]
     assert len(resultado.problemas) == 1 and resultado.problemas[0].startswith("c.png: ")
     assert resultado.sem_linha == []
+
+
+def test_mescla_imagem_em_particoes_diferentes_com_nome_novo_e_problema() -> None:
+    a = _item("a.png", "a" * 64, "ajuste", "importado:g.csv")
+    b = _item("b.png", "a" * 64, "holdout", "importado:g.csv")
+    novos = [_item("c.png", "a" * 64, None, "importado:g.csv")]
+    resultado = mesclar_com_anterior(novos, [a, b], {"g.csv"}, remover_ausentes=True)
+    # Which side would the new name take? Neither: reported, and each old item stays.
+    assert resultado.itens == [a, b]
+    assert len(resultado.problemas) == 1 and resultado.problemas[0].startswith("c.png: ")
+    assert resultado.removidos == []
+
+
+def test_mescla_renomeacao_casa_com_o_item_que_sobrou() -> None:
+    a = _item("a.png", "a" * 64, "ajuste", "importado:g.csv")
+    b = _item("b.png", "a" * 64, "ajuste", "importado:g.csv")
+    # a.png is unchanged and b.png was renamed to c.png.
+    novos = [
+        _item("c.png", "a" * 64, None, "importado:g.csv"),
+        _item("a.png", "a" * 64, None, "importado:g.csv"),
+    ]
+    resultado = mesclar_com_anterior(novos, [a, b], {"g.csv"})
+    assert [(i.arquivo, i.particao) for i in resultado.itens] == [
+        ("c.png", "ajuste"),
+        ("a.png", "ajuste"),
+    ]
+    assert resultado.problemas == [] and resultado.sem_linha == []
+
+
+def test_mescla_copia_extra_leva_a_particao_da_imagem() -> None:
+    a = _item("a.png", "a" * 64, "holdout", "importado:g.csv")
+    novos = [
+        _item("a.png", "a" * 64, None, "importado:g.csv"),
+        _item("copia.png", "a" * 64, None, "importado:g.csv"),
+    ]
+    resultado = mesclar_com_anterior(novos, [a], {"g.csv"})
+    assert [(i.arquivo, i.particao) for i in resultado.itens] == [
+        ("a.png", "holdout"),
+        ("copia.png", "holdout"),
+    ]
+    assert resultado.problemas == [] and resultado.sem_linha == []
+
+
+def test_mescla_nao_some_com_item_repetido_sem_linha() -> None:
+    a = _item("a.png", "a" * 64, "ajuste", "importado:g.csv")
+    b = _item("b.png", "a" * 64, "ajuste", "importado:g.csv")
+    resultado = mesclar_com_anterior(
+        [_item("a.png", "a" * 64, None, "importado:g.csv")], [a, b], {"g.csv"}
+    )
+    # b.png has no row: kept and listed, not swallowed by a.png's row.
+    assert [i.arquivo for i in resultado.itens] == ["a.png", "b.png"]
+    assert resultado.sem_linha == ["b.png"]
 
 
 def test_mescla_nao_descarta_em_silencio_item_com_a_imagem_de_um_caso_de_revisao() -> None:

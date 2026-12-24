@@ -30,8 +30,8 @@ class Mesclagem(NamedTuple):
     itens: list[ItemGabarito]
     problemas: list[str]
     removidos: list[str]
-    """`arquivo` of each previous item of a CSV read in this run whose row is gone, removed
-    because the caller asked for it (`remover_ausentes`)."""
+    """`arquivo` of each previous item of a CSV read in this run that no row of this run
+    replaced, removed because the caller asked for it (`remover_ausentes`)."""
     sem_linha: list[str]
     """The same items, kept: without `remover_ausentes`, or because the run had problems."""
 
@@ -117,28 +117,45 @@ def mesclar_com_anterior(
     is known only by its file name, and every delivery names them after the subtype, so
     removal is opt-in.
 
-    - Items are matched by sha256, not by path, and the assigned `particao` is carried
-      over. A CSV partition that differs from the assigned one is a problem, and the
-      assigned one stays: a partition is assigned once and never changes.
+    - A row is matched to an old imported item by sha256 and `arquivo` first, then by
+      sha256 alone (a renamed file), and the matched item's `particao` is carried over. A CSV
+      partition that differs from the assigned one is a problem, and the assigned one stays:
+      a partition is assigned once and never changes.
+    - When the old items with a row's image are in different partitions and the row's
+      `arquivo` is none of theirs, the row is a problem and is not added; each old item
+      stays as it is. A row with the image of old items that are all matched already (an
+      extra copy) takes their partition and replaces none of them.
     - Previous items that did not come from a CSV (e.g. `revisao:`) are kept as they are;
       a CSV row with the same image is a problem and is not added a second time.
-    - A previously imported item with no row in this run is kept as it is, partition
-      included. When its origem names a CSV read in this run it is listed in `sem_linha`;
-      with `remover_ausentes` it is dropped and listed in `removidos` instead, so a
-      deliberately removed row stays removed. Items from a CSV not read this time, or whose
-      origem names no CSV, are always kept.
+    - A previously imported item that no row of this run replaced is kept as it is,
+      partition included. When its origem names a CSV read in this run it is listed in
+      `sem_linha`; with `remover_ausentes` it is dropped and listed in `removidos` instead,
+      so a deliberately removed row stays removed. Items from a CSV not read this time, or
+      whose origem names no CSV, are always kept.
     - When any problem was reported in the run (`houve_problemas`, for the CSV reading,
       or one found here), nothing is dropped, even with `remover_ausentes`: a row that
       failed to import is not a removed row.
 
     Messages carry `arquivo` and partition names only, never field values."""
     lidos = {nome for nome in csvs_lidos if nome}
-    # reversed(): with a repeated sha256, the first item of the manifest wins.
-    mantido_por_sha = {i.sha256: i for i in reversed(anteriores) if csv_de_origem(i) is None}
-    importado_por_sha = {i.sha256: i for i in reversed(anteriores) if csv_de_origem(i) is not None}
-    itens: list[ItemGabarito] = []
+    # Old items are referred to by their position in `anteriores`.
+    importados = [n for n, i in enumerate(anteriores) if csv_de_origem(i) is not None]
+    mantido_por_sha: dict[str, ItemGabarito] = {}
+    for item in anteriores:
+        if csv_de_origem(item) is None:
+            mantido_por_sha.setdefault(item.sha256, item)  # the first one wins
+    por_chave: dict[tuple[str, str], int] = {}
+    por_sha: dict[str, list[int]] = {}
+    for n in importados:
+        item = anteriores[n]
+        por_chave.setdefault((item.sha256, item.arquivo), n)
+        por_sha.setdefault(item.sha256, []).append(n)
+
     problemas: list[str] = []
-    for novo in novos:
+    recusados: set[int] = set()  # rows not added
+    casados: dict[int, int] = {}  # row -> the old item whose partition it takes
+    substituidos: set[int] = set()  # old items replaced by a row of this run
+    for r, novo in enumerate(novos):
         mantido = mantido_por_sha.get(novo.sha256)
         if mantido is not None:
             problemas.append(
@@ -146,8 +163,38 @@ def mesclar_com_anterior(
                 f"(origem {(mantido.origem or '').split(':')[0] or 'sem origem'}); "
                 "mantido o item que já estava no manifesto"
             )
+            recusados.add(r)
+    # Same image and same name first, so a rename never takes another row's item.
+    for r, novo in enumerate(novos):
+        exato = por_chave.get((novo.sha256, novo.arquivo))
+        if r not in recusados and exato is not None and exato not in substituidos:
+            casados[r] = exato
+            substituidos.add(exato)
+    # Then the same image under another name.
+    for r, novo in enumerate(novos):
+        candidatos = por_sha.get(novo.sha256, [])
+        if r in recusados or r in casados or not candidatos:
             continue
-        anterior = importado_por_sha.get(novo.sha256)
+        if len({anteriores[n].particao for n in candidatos}) > 1:
+            nomes = ", ".join(anteriores[n].arquivo for n in candidatos)
+            problemas.append(
+                f"{novo.arquivo}: mesma imagem que {nomes}, em partições diferentes; "
+                "linha não importada e itens mantidos como estavam"
+            )
+            recusados.add(r)
+            continue
+        livre = next((n for n in candidatos if n not in substituidos), None)
+        if livre is None:
+            casados[r] = candidatos[0]  # an extra copy: same partition, replaces nothing
+        else:
+            casados[r] = livre
+            substituidos.add(livre)
+
+    itens: list[ItemGabarito] = []
+    for r, novo in enumerate(novos):
+        if r in recusados:
+            continue
+        anterior = anteriores[casados[r]] if r in casados else None
         if anterior is None or anterior.particao is None:
             itens.append(novo)
             continue
@@ -159,17 +206,15 @@ def mesclar_com_anterior(
         itens.append(novo.model_copy(update={"particao": anterior.particao}))
 
     remover = remover_ausentes and not (houve_problemas or problemas)
-    # Only the rows actually added replace an old item; a refused row replaces nothing.
-    vistos = {i.sha256 for i in itens}
     preservados: list[ItemGabarito] = []
     removidos: list[str] = []
     sem_linha: list[str] = []
-    for item in anteriores:
+    for n, item in enumerate(anteriores):
         origem_csv = csv_de_origem(item)
         if origem_csv is None:
             preservados.append(item)
-        elif item.sha256 in vistos:
-            continue  # replaced by this run's row, partition carried over
+        elif n in substituidos:
+            continue  # replaced by a row added in this run, partition carried over
         elif origem_csv in lidos and remover:
             removidos.append(item.arquivo)
         else:
