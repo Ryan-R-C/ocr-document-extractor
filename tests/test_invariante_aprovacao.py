@@ -56,6 +56,7 @@ from app.schemas.campos import (
     Verificador,
     campos_do_subtipo,
 )
+from app.schemas.normalizacao import TipoValor
 from tests.conftest import NOME_SINTETICO, cpf_sintetico
 
 SETTINGS = Settings(_env_file=None)
@@ -85,9 +86,11 @@ def _trocar_dv(texto: str) -> str:
     return texto[:-1] + ("0" if ultimo == "X" else str((int(ultimo) + 1) % 10))
 
 
-def _outro_valor(texto: str) -> str:
-    """A different reading of the same field: its first digit, or else its first letter,
-    changed. Used as the second read that disagrees with the first."""
+def _outro_valor(definicao: DefinicaoCampo, texto: str) -> str:
+    """A different valid reading of the same field, used as the read that disagrees: another
+    UF, or else the first digit (or, without digits, the first letter) changed."""
+    if definicao.tipo_valor is TipoValor.UF:
+        return "SP" if definicao.normalizar(texto) == "RJ" else "RJ"
     for i, c in enumerate(texto):
         if c.isdigit():
             return texto[:i] + str((int(c) + 1) % 10) + texto[i + 1 :]
@@ -508,7 +511,13 @@ def _leitura_unica(c: Cenario, nome: str) -> Cenario:
 
 
 def _leituras_divergentes(c: Cenario, nome: str) -> Cenario:
-    return _releitura(c, nome, _outro_valor(c.vlm[nome].texto_literal), MODELO_ESCALADA)
+    """Two valid readings that disagree (not an unreadable second read)."""
+    definicao = mod_campos.definicao(c.subtipo, nome)
+    assert definicao is not None
+    texto = c.vlm[nome].texto_literal
+    outro = _outro_valor(definicao, texto)
+    assert definicao.normalizar(outro) not in (None, definicao.normalizar(texto)), outro
+    return _releitura(c, nome, outro, MODELO_ESCALADA)
 
 
 def _mesmo_modelo(c: Cenario, nome: str) -> Cenario:
