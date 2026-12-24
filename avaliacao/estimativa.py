@@ -25,7 +25,9 @@ terminam e são cobradas: o excedente aceito é o dessas chamadas (até `concorr
 documentos ao mesmo tempo, cada um com uma leitura ou com as releituras em paralelo).
 No modo Batch todos os documentos estão em voo ao mesmo tempo; lá a proteção é o
 bloqueio prévio pela estimativa alta, e a guarda só corta as etapas seguintes.
-Chamadas que falham (ErroProvider) não trazem métricas e não entram na soma.
+A call that fails after a billed response (incomplete, refused, invalid JSON) brings that
+cost in `ErroProvider.chamadas`, and it enters the sum and the count like any other; a
+failure with nothing billed (network, 4xx, timeout) brings no metrics and adds nothing.
 """
 
 from __future__ import annotations
@@ -43,7 +45,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.config import Settings
 from app.prompts import carregar as carregar_prompt
 from app.providers.custo import calcular_custo
-from app.providers.interfaces import LeitorVisual, ModoChamada, PedidoVisual, RespostaVisual
+from app.providers.interfaces import (
+    ErroProvider,
+    LeitorVisual,
+    MetricasChamada,
+    ModoChamada,
+    PedidoVisual,
+    RespostaVisual,
+)
 from app.providers.openai.imagem import estimar_tokens_imagem
 from app.schemas.campos import (
     schema_classificacao,
@@ -606,7 +615,8 @@ def formatar(e: Estimativa) -> str:
 
 class GuardaOrcamento:
     """Envolve o leitor visual: soma o custo medido e recusa chamada nova depois que o
-    acumulado passa do limite. As chamadas em voo terminam (excedente documentado acima)."""
+    acumulado passa do limite. As chamadas em voo terminam (excedente documentado acima).
+    `chamadas` counts the billed calls measured, those that failed included."""
 
     def __init__(self, leitor: LeitorVisual, limite_brl: float) -> None:
         self.leitor = leitor
@@ -626,10 +636,17 @@ class GuardaOrcamento:
             raise OrcamentoEsgotado(
                 f"custo medido R$ {self.gasto_brl:.2f} passou do orçamento R$ {self.limite_brl:.2f}"
             )
-        resposta = await self.leitor.ler(pedido)
-        self.chamadas += 1
-        self.gasto_brl += resposta.metricas.custo_brl
+        try:
+            resposta = await self.leitor.ler(pedido)
+        except ErroProvider as erro:
+            self._somar(erro.chamadas)  # an unusable response is billed all the same
+            raise
+        self._somar((resposta.metricas,))
         return resposta
+
+    def _somar(self, chamadas: Sequence[MetricasChamada]) -> None:
+        self.chamadas += len(chamadas)
+        self.gasto_brl += sum(c.custo_brl for c in chamadas)
 
 
 def eh_orcamento_esgotado(erro: BaseException) -> bool:

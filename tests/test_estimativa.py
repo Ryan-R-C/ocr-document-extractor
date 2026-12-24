@@ -406,3 +406,44 @@ def test_guarda_recusa_depois_de_passar_do_limite() -> None:
     grupo = ExceptionGroup("g", [estimativa.OrcamentoEsgotado("x")])
     assert estimativa.eh_orcamento_esgotado(grupo)
     assert not estimativa.eh_orcamento_esgotado(ExceptionGroup("g", [ValueError("x")]))
+
+
+def test_guarda_soma_o_custo_das_chamadas_que_falharam() -> None:
+    """A billed response that turned out unusable still costs money: the guard adds it,
+    counts it and trips on cost accumulated by failed calls too."""
+    from app.providers.interfaces import ErroProvider
+    from tests.test_openai import Servidor, leitor, resposta_gravada
+    from tests.test_openai import pedido as pedido_openai
+
+    incompleta = (200, resposta_gravada(status="incomplete", saida=900))
+    adaptador, _ = leitor(Servidor(incompleta, incompleta))
+    custo = (3420 * 1 + 900 * 5) / 1e6 * 5.40
+    guarda = estimativa.GuardaOrcamento(adaptador, limite_brl=custo * 1.5)
+    with pytest.raises(ErroProvider):
+        asyncio.run(guarda.ler(pedido_openai()))
+    assert guarda.gasto_brl == pytest.approx(custo) and guarda.chamadas == 1
+    assert not guarda.estourado
+    with pytest.raises(ErroProvider):
+        asyncio.run(guarda.ler(pedido_openai()))
+    assert guarda.gasto_brl == pytest.approx(2 * custo) and guarda.chamadas == 2
+    assert guarda.estourado
+    with pytest.raises(estimativa.OrcamentoEsgotado):
+        asyncio.run(guarda.ler(pedido_openai()))
+    assert guarda.recusadas == 1
+
+
+def test_guarda_nao_soma_falha_sem_chamada_cobrada() -> None:
+    """A failure with no billed response (network, 4xx) adds nothing, as before."""
+    from app.providers.interfaces import ErroProvider
+
+    class Indisponivel:
+        nome = "indisponivel"
+
+        async def ler(self, pedido: PedidoVisual) -> RespostaVisual:
+            raise ErroProvider("indisponível")
+
+    guarda = estimativa.GuardaOrcamento(Indisponivel(), limite_brl=1.0)
+    pedido: Any = None
+    with pytest.raises(ErroProvider):
+        asyncio.run(guarda.ler(pedido))
+    assert guarda.gasto_brl == 0.0 and guarda.chamadas == 0
