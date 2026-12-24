@@ -185,6 +185,33 @@ def _interrupcao(r: Rodada) -> str | None:
     )
 
 
+def _aviso_sem_variantes(r: Rodada) -> str:
+    """Erased-field test with no variants, with the skip counters that explain it."""
+    sem_caixa = int(r.execucao.get("campo_apagado_pulados_sem_caixa") or 0)
+    formato = int(r.execucao.get("campo_apagado_pulados_formato") or 0)
+    aviso = (
+        f"O teste do campo apagado não rodou em {r.rotulo}: 0 variantes geradas, então a "
+        "meta de alucinação em críticos aprovados fica sem esse teste."
+    )
+    if sem_caixa:
+        # The executor counts both: no box in the ground truth, and, when
+        # usar_ocr_sem_caixa is on, no value found by the OCR either.
+        aviso += (
+            f" {sem_caixa} campo(s) pulado(s) sem caixa: o gabarito não traz a caixa do "
+            "valor e, com `usar_ocr_sem_caixa = true` na seção `[campo_apagado]`, o OCR "
+            "também não achou o valor na imagem. Para rodar o teste, ponha caixas no "
+            "gabarito ou, se a opção estiver desligada, ligue `usar_ocr_sem_caixa`."
+        )
+    if formato:
+        aviso += f" {formato} documento(s) em PDF pulado(s): o teste só apaga campos em imagem."
+    if not sem_caixa and not formato:
+        aviso += (
+            " A rodada não registra nenhum campo pulado: confira `ativo` na seção "
+            "`[campo_apagado]` da rodada."
+        )
+    return aviso
+
+
 def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
     """Warns about what left documents or tests out of the run's metrics.
 
@@ -203,15 +230,8 @@ def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
                 f"Rodada {r.rotulo} interrompida por orçamento: {interrupcao} (originais e "
                 f"variantes do campo apagado); {efeito}."
             )
-        pulados = int(r.execucao.get("campo_apagado_pulados_sem_caixa") or 0)
-        if r.execucao.get("variantes") == 0 and pulados > 0:
-            doc.avisar(
-                f"O teste do campo apagado não rodou em {r.rotulo}: 0 variantes geradas, "
-                f"{pulados} campo(s) pulado(s) por falta de caixa no gabarito. A meta de "
-                "alucinação em críticos aprovados fica sem esse teste; para rodá-lo, ponha "
-                "caixas no gabarito ou `usar_ocr_sem_caixa = true` na seção "
-                "`[campo_apagado]` da rodada."
-            )
+        if r.execucao.get("variantes") == 0:
+            doc.avisar(_aviso_sem_variantes(r))
         erros_docs = int(r.metricas.get("geral", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0)
         erros_var = int(
             r.metricas.get("campo_apagado", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0

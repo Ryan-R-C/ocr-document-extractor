@@ -286,7 +286,32 @@ def test_aviso_sem_teste_do_campo_apagado(rodadas: dict[str, dict[str, Any]]) ->
 
     assert len(avisos) == 1
     assert "campo apagado" in avisos[0] and "holdout" in avisos[0] and "6 campo(s)" in avisos[0]
-    assert "usar_ocr_sem_caixa" in avisos[0]
+    # Both causes: no box in the ground truth, and none found by the OCR when it is on.
+    assert "usar_ocr_sem_caixa" in avisos[0] and "o OCR" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+@pytest.mark.parametrize(
+    ("pulados_formato", "detalhe"),
+    [
+        (0, "nenhum campo pulado"),  # e.g. `ativo = false` in `[campo_apagado]`
+        (3, "3 documento(s) em PDF"),
+    ],
+)
+def test_aviso_sem_variantes_do_campo_apagado(
+    rodadas: dict[str, dict[str, Any]], pulados_formato: int, detalhe: str
+) -> None:
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["execucao"]["variantes"] = 0
+    holdout["execucao"]["campo_apagado_pulados_sem_caixa"] = 0
+    holdout["execucao"]["campo_apagado_pulados_formato"] = pulados_formato
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert len(avisos) == 1
+    assert "campo apagado" in avisos[0] and "holdout" in avisos[0] and detalhe in avisos[0]
+    # The box detail only appears when fields were skipped for lack of a box.
+    assert "campo(s) pulado(s)" not in avisos[0] and "usar_ocr_sem_caixa" not in avisos[0]
     assert texto.count("> **Aviso:**") == len(avisos)
 
 
