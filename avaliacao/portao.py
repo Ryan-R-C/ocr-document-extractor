@@ -161,13 +161,27 @@ def _cabecalho(
 
 
 def _interrupcao(r: Rodada) -> str | None:
-    """`P de N documentos processados` when the budget cap cut the run short."""
+    """`P de N documentos processados` when the budget cap cut the run short.
+
+    `interrompida` only means spend passed the cap, which in-flight calls can do after the
+    last document. The run counts as cut short unless the counts show every document
+    processed and no call was refused; with the counts missing, it stays cut short.
+    """
     orcamento = r.execucao.get("orcamento")
     if not isinstance(orcamento, dict) or not orcamento.get("interrompida"):
         return None
+    processados = orcamento.get("documentos_processados")
+    previstos = orcamento.get("documentos_previstos")
+    if (
+        isinstance(processados, int)
+        and isinstance(previstos, int)
+        and processados >= previstos
+        and not orcamento.get("chamadas_recusadas")
+    ):
+        return None
     return (
-        f"{orcamento.get('documentos_processados', '—')} de "
-        f"{orcamento.get('documentos_previstos', '—')} documentos processados"
+        f"{'—' if processados is None else processados} de "
+        f"{'—' if previstos is None else previstos} documentos processados"
     )
 
 

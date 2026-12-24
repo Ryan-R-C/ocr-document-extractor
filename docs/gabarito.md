@@ -77,8 +77,10 @@ casos do diagnóstico com a coluna "Proposta de correção" e o efeito das opç�
 adds an "Inválido" sentence for each reason the number cannot close the gate: the holdout's
 `versao_pipeline` differs from the tuning run's; the report passed as `--holdout` is from
 another partition (`execucao.particao` is not `holdout`); or the run was cut short by the
-budget cap (`execucao.orcamento.interrompida`), with the processed and expected counts
-(originals plus erased-field variants). For the tuning and holdout runs, the draft also
+budget cap, with the processed and expected counts (originals plus erased-field variants).
+A run counts as cut short when `execucao.orcamento.interrompida` is true, unless the counts
+show every document processed and no call refused: spend can pass the cap on in-flight
+calls after the last document. With the counts missing, it stays cut short. For the tuning and holdout runs, the draft also
 warns, in the document and on stderr, when: the run was cut short by the budget (for the
 tuning run this warning is the only effect); the erased-field test did not run
 (`execucao.variantes` is 0 and `execucao.campo_apagado_pulados_sem_caixa` is above 0, so the

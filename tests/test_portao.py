@@ -161,17 +161,24 @@ def _linha_veredito(texto: str) -> str:
     return next(x for x in texto.splitlines() if x.startswith("**Veredito do portão (holdout):"))
 
 
-def _interrompida(relatorio: dict[str, Any], processados: int, previstos: int) -> dict[str, Any]:
-    """Run cut short by the budget cap, with the block the executor writes."""
+def _interrompida(
+    relatorio: dict[str, Any],
+    processados: int,
+    previstos: int,
+    *,
+    recusadas: int = 2,
+    interrompida: bool = True,
+) -> dict[str, Any]:
+    """Run with the budget block the executor writes; by default, cut short by the cap."""
     r = copy.deepcopy(relatorio)
     r["execucao"]["orcamento"] = {
         "limite_brl": 1.0,
         "estimativa_alta_brl": 0.9,
         "estimativa_central_brl": 0.6,
-        "custo_medido_brl": 1.2,
+        "custo_medido_brl": 1.2 if interrompida else 0.8,
         "chamadas_medidas": 7,
-        "chamadas_recusadas": 2,
-        "interrompida": True,
+        "chamadas_recusadas": recusadas,
+        "interrompida": interrompida,
         "documentos_processados": processados,
         "documentos_previstos": previstos,
     }
@@ -190,6 +197,55 @@ def test_holdout_interrompido_por_orcamento_invalida_o_veredito(
     assert len(avisos) == 1
     assert "orçamento" in avisos[0] and "3 de 5" in avisos[0] and "holdout" in avisos[0]
     assert texto.count("> **Aviso:**") == len(avisos)
+
+
+@pytest.mark.parametrize(
+    ("recusadas", "interrompida"),
+    [
+        (0, True),  # in-flight calls pushed spend over the cap after the last document
+        (0, False),  # budget configured, never reached
+    ],
+)
+def test_rodada_completa_com_orcamento_nao_invalida(
+    rodadas: dict[str, dict[str, Any]], recusadas: int, interrompida: bool
+) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    holdout = _interrompida(
+        rodadas["holdout"],
+        processados=5,
+        previstos=5,
+        recusadas=recusadas,
+        interrompida=interrompida,
+    )
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert "Inválido" not in _linha_veredito(texto)
+    assert avisos == []
+
+
+def test_rodada_completa_com_chamada_recusada_invalida(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    holdout = _interrompida(rodadas["holdout"], processados=5, previstos=5, recusadas=1)
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert "Inválido" in _linha_veredito(texto) and "5 de 5" in _linha_veredito(texto)
+    assert len(avisos) == 1
+
+
+def test_interrupcao_sem_contagens_continua_invalida(rodadas: dict[str, dict[str, Any]]) -> None:
+    holdout = _interrompida(rodadas["holdout"], processados=5, previstos=5, recusadas=0)
+    del holdout["execucao"]["orcamento"]["documentos_processados"]
+    del holdout["execucao"]["orcamento"]["documentos_previstos"]
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    linha = _linha_veredito(texto)
+    assert "Inválido" in linha and "— de — documentos processados" in linha
+    assert len(avisos) == 1
 
 
 def test_ajuste_interrompido_por_orcamento_so_avisa(rodadas: dict[str, dict[str, Any]]) -> None:
