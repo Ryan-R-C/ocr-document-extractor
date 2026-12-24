@@ -679,10 +679,20 @@ async def test_leitura_visual_nao_utilizavel_conta_o_custo_cobrado(
     if classificacao_ok:
         respostas.insert(0, (200, resposta_gravada(CLASSIFICACAO_CPF, entrada=1500, saida=60)))
     adaptador, _ = leitor(Servidor(*respostas))
+
+    class VisualLento:
+        """The OCR, read in parallel, finishes before the visual read fails."""
+
+        nome = adaptador.nome
+
+        async def ler(self, pedido):
+            await asyncio.sleep(0.05)
+            return await adaptador.ler(pedido)
+
     config = settings.model_copy(
         update={"leitor_visual_provider": "openai", "leitor_visual_desenho": desenho}
     )
-    monkeypatch.setattr(fabrica, "_visual", lambda nome, s: adaptador)
+    monkeypatch.setattr(fabrica, "_visual", lambda nome, s: VisualLento())
     conteudo = imagem_png(160)
     gravar(conteudo, gravacao_cpf(cpf_sintetico()))
     resultado = await Esteira(config, fabrica.criar_dependencias(config)).processar(
@@ -699,6 +709,9 @@ async def test_leitura_visual_nao_utilizavel_conta_o_custo_cobrado(
     assert rastro.custo_brl >= cobrada.custo_brl
     if classificacao_ok:
         assert rastro.chamadas[0].etapa == "classificacao"
+    # Where the OCR ran in parallel, its finished call is in the trace too.
+    etapas = [c.etapa for c in rastro.chamadas]
+    assert etapas.count("leitura_texto") == (0 if etapa_falha == "classificacao" else 1)
 
 
 @pytest.mark.anyio
