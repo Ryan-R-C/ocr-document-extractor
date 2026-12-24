@@ -337,6 +337,21 @@ def test_mescla_nao_duplica_imagem_de_caso_de_revisao() -> None:
     assert resultado.sem_linha == []
 
 
+def test_mescla_nao_descarta_em_silencio_item_com_a_imagem_de_um_caso_de_revisao() -> None:
+    # The old manifest already has the image twice: a review case and an imported item.
+    revisado = _item("imagens/revisao/c.png", "c" * 64, "ajuste", "revisao:caso-1")
+    importado = _item("c.png", "c" * 64, "holdout", "importado:g.csv")
+    novos = [_item("c.png", "c" * 64, None, "importado:g.csv")]
+    for remover in (False, True):
+        resultado = mesclar_com_anterior(
+            novos, [revisado, importado], {"g.csv"}, remover_ausentes=remover
+        )
+        # The row is refused, and the old imported item is kept and listed, not lost.
+        assert resultado.itens == [revisado, importado]
+        assert len(resultado.problemas) == 1
+        assert resultado.removidos == [] and resultado.sem_linha == ["c.png"]
+
+
 def test_mescla_sem_particao_anterior_aceita_a_do_csv() -> None:
     anteriores = [_item("a.png", "a" * 64, None, "importado:g.csv")]
     novos = [_item("a.png", "a" * 64, "holdout", "importado:g.csv")]

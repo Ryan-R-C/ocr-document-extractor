@@ -159,7 +159,8 @@ def mesclar_com_anterior(
         itens.append(novo.model_copy(update={"particao": anterior.particao}))
 
     remover = remover_ausentes and not (houve_problemas or problemas)
-    vistos = {i.sha256 for i in novos}
+    # Only the rows actually added replace an old item; a refused row replaces nothing.
+    vistos = {i.sha256 for i in itens}
     preservados: list[ItemGabarito] = []
     removidos: list[str] = []
     sem_linha: list[str] = []
