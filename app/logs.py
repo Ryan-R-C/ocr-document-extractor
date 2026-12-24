@@ -47,6 +47,21 @@ CHAVES_SENSIVEIS = frozenset(
     }
 )
 
+# Ids and hashes are kept whole and never reach the patterns, even where they hold a run of
+# digits: a uuid not glued to a digit (`str(uuid.uuid4())`, in any letter case, also inside a
+# path or right after a letter) and a word of 16 or more lowercase hex characters with at
+# least one letter in it (sha256 and the like). A word made only of digits is not a hash,
+# except the 8-character prompt and rule hashes in `versao_pipeline`, which can be all
+# digits: right after "+prompt:" and before the next "+", or right after "+regras:" and a
+# short version such as "1.0-". The version slot is bounded so it cannot carry a value.
+_PROTEGIDOS = re.compile(
+    r"(?<!\d)[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?!\d)"
+    r"|(?<![0-9A-Za-z])(?=[0-9]*[a-f])[0-9a-f]{16,}(?![0-9A-Za-z])"
+    r"|\+prompt:[0-9a-f]{8}(?=\+)"
+    r"|\+regras:\d{1,3}(?:\.\d{1,3}){0,2}-[0-9a-f]{8}(?![0-9A-Za-z])"
+)
+
+# First pass, unchanged: values between word boundaries (`\b`).
 _PADROES: tuple[re.Pattern[str], ...] = (
     # CNPJ (inclui alfanumérico) antes do CPF
     re.compile(r"\b[0-9A-Z]{2}\.?[0-9A-Z]{3}\.?[0-9A-Z]{3}/?[0-9A-Z]{4}-?\d{2}\b"),
@@ -63,11 +78,51 @@ _PADROES: tuple[re.Pattern[str], ...] = (
     ),  # sequências longas de dígitos (fora de hashes/uuids)
 )
 
+# Second pass, on what the first one left: the same values glued to a letter. Letters and
+# `_` are word characters, so `\b` let "cpf104...", "/a01/02/2020" or "12/03/1990z" through;
+# `(?<!\d)` and `(?!\d)` only take a digit next to the match for a longer number. Running it
+# second keeps every match of the first pass whole: alone, it would read the "1" of "/v1/"
+# in "/v1/12/03/1990" as the day and leave the year in clear.
+_PADROES_COLADOS: tuple[re.Pattern[str], ...] = (
+    # CNPJ, alphanumeric included, before the CPF. Fully formatted, its shape sets it apart
+    # from a letter right next to it. Bare or partly formatted, an uppercase letter next to
+    # it may belong to it ("CPF" before 11 digits is 14 such characters), so only a
+    # character outside [0-9A-Z] ends it.
+    re.compile(r"(?<!\d)[0-9A-Z]{2}\.[0-9A-Z]{3}\.[0-9A-Z]{3}/[0-9A-Z]{4}-\d{2}(?!\d)"),
+    re.compile(
+        r"(?<![0-9A-Z])[0-9A-Z]{2}\.?[0-9A-Z]{3}\.?[0-9A-Z]{3}/?[0-9A-Z]{4}-?\d{2}(?![0-9A-Z])"
+    ),
+    re.compile(r"(?<!\d)\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}(?!\d)"),  # CPF (also with spaces)
+    re.compile(r"(?<!\d)\d{3}\.\d{5}\.\d{2}-\d(?!\d)"),  # PIS/NIT formatted
+    # Dates dd/mm/yyyy with the same separator twice. Mixed separators stay with the first
+    # pass: in `versao_pipeline`, "regras:1.0-1234abcd" (rule-set version and hash) is not
+    # a date.
+    re.compile(r"(?<!\d)\d{1,2}([/.\-])\d{1,2}\1\d{2,4}(?!\d)"),
+    re.compile(r"(?<!\d)\d{2} \d{2} \d{4}(?!\d)"),  # dates as "dd mm yyyy"
+    re.compile(r"(?<!\d)\d{2}[. ]?\d{3}[. ]?\d{3}[- ]?[\dXx](?!\d)"),  # RG with check digit
+    # Digit groups printed with spaces (CNS, título).
+    re.compile(r"(?<!\d)\d{3,4}(?: \d{4}){2,3}(?!\d)"),
+    # ISO dates and long digit runs: the first pass already accepts a letter next to them,
+    # except a-f and "-" for long runs, which keeps short hashes such as the 8-character
+    # prompt hash whole.
+)
 
-def mascarar_texto(texto: str) -> str:
-    for padrao in _PADROES:
+
+def _mascarar_trecho(texto: str) -> str:
+    for padrao in (*_PADROES, *_PADROES_COLADOS):
         texto = padrao.sub(MASCARA, texto)
     return texto
+
+
+def mascarar_texto(texto: str) -> str:
+    """Masks CPF, CNPJ, dates, RG and long digit runs; ids and hashes stay as they are."""
+    partes: list[str] = []
+    inicio = 0
+    for protegido in _PROTEGIDOS.finditer(texto):
+        partes += [_mascarar_trecho(texto[inicio : protegido.start()]), protegido.group()]
+        inicio = protegido.end()
+    partes.append(_mascarar_trecho(texto[inicio:]))
+    return "".join(partes)
 
 
 # Ends a text cut by `limitar_texto`; counted within the limit.

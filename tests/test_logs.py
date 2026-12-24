@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import uuid
 
 import pytest
 
@@ -16,6 +17,7 @@ from tests.conftest import (
     cpf_sintetico,
     gravacao_cpf,
     imagem_png,
+    montar_cliente,
 )
 
 CPF = cpf_sintetico(42)
@@ -67,6 +69,148 @@ def test_preserva_ids_e_hashes() -> None:
     # A uuid whose last group is all digits is still an id, not a document number.
     texto = "id 0b9d2c1e-0000-4000-8000-123456789012"
     assert mascarar_texto(texto) == texto
+
+
+def _espacado(digitos: str) -> str:
+    return f"{digitos[:3]} {digitos[3:6]} {digitos[6:9]} {digitos[9:]}"
+
+
+@pytest.mark.parametrize(
+    ("antes", "valor", "depois"),
+    [
+        # A letter, or an underscore, right before or after the value: `\b` saw no boundary.
+        ("/v1/xy", CPF, ""),
+        ("/v1/xy", CPF_DIGITOS, ""),
+        ("", CPF, "z"),
+        ("", CPF_DIGITOS, "z"),
+        ("cpf:", CPF_DIGITOS, ""),
+        ("cpf", CPF_DIGITOS, ""),
+        ("cpf", CPF, ""),
+        ("CPF", CPF_DIGITOS, "X"),
+        ("id_", CPF_DIGITOS, "_x"),
+        ("ab", CPF_DIGITOS, "cd"),
+        ("cpf", _espacado(CPF_DIGITOS), "lido"),
+        ("/a", "01/02/2020", ""),
+        ("em", "12/03/1990", ""),
+        ("", "12/03/1990", "z"),
+        ("data", "12.03.1990", "x"),
+        ("data", "12-03-1990", "abc"),
+        ("em", "12 03 1990", "x"),
+        ("em", "1990-03-12", "z"),
+        ("rg", "12.345.678-X", ""),
+        ("rg", "12.345.678-9", "x"),
+        ("rg", "12 345 678 X", ""),
+        ("pis", "120.12345.67-8", ""),
+        ("cns", "700 0000 0000 0000", "x"),
+        ("titulo", "0000 0000 0000", ""),
+        ("cnpj", "12.ABC.345/01DE-35", ""),
+        ("CNPJ", "12.ABC.345/01DE-35", ""),
+        # A digit glued to a letter just before the date must not take the day's place and
+        # leave the year in clear ("/v1/12/03/1990" was masked whole before).
+        ("/v1/", "12/03/1990", ""),
+        ("v1.", "12.03.1990", ""),
+        ("page1/", "12/03/1990", ""),
+        ("/v1/", "12/03-1990", ""),
+        ("/v1/", "2/10/93", "/x"),
+    ],
+)
+def test_mascara_valor_colado_a_letra(antes: str, valor: str, depois: str) -> None:
+    assert mascarar_texto(antes + valor + depois) == antes + "***" + depois
+
+
+# uuid4 values whose digit runs look like an RG ("12345678-9" before a letter) or a CPF
+# (11 digits after a letter), as `str(uuid.uuid4())` can produce.
+UUIDS_COM_DIGITOS = [
+    "12345678-9abc-4def-8123-a12345678901",
+    "abcdef01-2345-4678-9012-345678901abc",
+    "0b9d2c1e-1234-4abc-8def-123456789012",
+    "12345678-1234-4567-8901-123456789012",
+]
+
+
+@pytest.mark.parametrize("id_", UUIDS_COM_DIGITOS)
+@pytest.mark.parametrize("molde", ["{}", "/v1/extracoes/{}", "id{}", "{}z", "caso={}", "[{}]"])
+def test_preserva_uuid_com_sequencias_de_digitos(id_: str, molde: str) -> None:
+    assert str(uuid.UUID(id_)) == id_ and uuid.UUID(id_).version == 4
+    texto = molde.format(id_)
+    assert mascarar_texto(texto) == texto
+
+
+# A 64-character hex hash holding runs of exactly 11, 9 and 14 digits.
+HASH_COM_DIGITOS = "ab12345678901cd123456789ef12345678901234" + "f" * 24
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        f"sha {HASH_COM_DIGITOS}",
+        f"sha256={HASH_COM_DIGITOS}",
+        f"pacote/{HASH_COM_DIGITOS}/arquivo",
+        # versao_pipeline: 8-character hashes after "prompt:" and after "regras:1.0-".
+        "0.1.0+openai:gpt-6.1-terra+prompt:1234abcd+schemas:0.6+regras:1.0-1234abcd",
+        "0.1.0+openai:gpt-6.1-terra+prompt:1234567a+schemas:0.6+regras:1.0-12ab34cd",
+        "modelo gpt-4o-2024-08-06",
+    ],
+)
+def test_preserva_hashes_e_versoes(texto: str) -> None:
+    assert len(HASH_COM_DIGITOS) == 64 and set(HASH_COM_DIGITOS) <= set("0123456789abcdef")
+    assert mascarar_texto(texto) == texto
+
+
+def test_preserva_versao_pipeline(settings) -> None:
+    from app.core.versao import versao_pipeline
+
+    versao = versao_pipeline(settings)
+    assert mascarar_texto(versao) == versao
+
+
+def test_preserva_versao_pipeline_com_hashes_so_de_digitos(settings, monkeypatch) -> None:
+    """About 1 in 43 eight-character hex hashes is all digits; the prompt hash and the rule
+    hash stay readable then too (a prompt edit must not turn this file red)."""
+    from app.core import versao as mod_versao
+
+    monkeypatch.setattr(mod_versao, "hash_prompts", lambda: "12345678")
+    monkeypatch.setattr(mod_versao, "VERSAO_REGRAS", "1.0-90123456")
+    versao = mod_versao.versao_pipeline(settings)
+    assert "+prompt:12345678+" in versao and versao.endswith("+regras:1.0-90123456")
+    assert mascarar_texto(versao) == versao
+    # Only right after those labels: the same digits elsewhere are still masked.
+    assert mascarar_texto("prompt 12345678") == "prompt ***"
+    assert mascarar_texto("x:12345678") == "x:***"
+
+
+def test_protecao_de_hash_nao_abre_brecha_na_versao_nem_depois_do_prompt() -> None:
+    """The protected slot is the real shape only: digits in a long "version" or an 8-digit
+    value not followed by the next label of `versao_pipeline` are still masked."""
+    cpf = "".join(c for c in CPF if c.isdigit())
+    assert cpf not in mascarar_texto(f"+regras:{cpf}-00000000")
+    assert "1990" not in mascarar_texto("+regras:12.03.1990-abcdef12")
+    assert "12031990" not in mascarar_texto("x+prompt:12031990")
+    assert "12345678" not in mascarar_texto("x+prompt:12345678-9")
+
+
+def test_rota_recusada_com_cpf_colado_e_mascarada(settings, servico) -> None:
+    """`rota` of `autenticacao_recusada` is caller-supplied: a CPF or a date glued to a letter
+    in the path is masked, and an id in the path is kept."""
+    cliente = montar_cliente(settings, servico, chave=None)  # criar_app reconfigures the logs
+    buffer = io.StringIO()
+    configurar_logs("DEBUG", json=True, stream=buffer)
+    id_ = UUIDS_COM_DIGITOS[0]
+    cliente.get(f"/v1/xy{CPF}/a01/02/2020/{id_}")
+    [evento] = [e for e in _eventos(buffer) if e["event"] == "autenticacao_recusada"]
+    assert evento["rota"] == f"/v1/xy***/a***/{id_}"
+    _sem_dados_pessoais(buffer.getvalue())
+
+
+def test_rota_recusada_com_data_depois_da_versao_e_mascarada(settings, servico) -> None:
+    """In "/v1/12/03/1990" the "1" of "v1" must not pass for the day: the whole date goes."""
+    cliente = montar_cliente(settings, servico, chave=None)  # criar_app reconfigures the logs
+    buffer = io.StringIO()
+    configurar_logs("DEBUG", json=True, stream=buffer)
+    cliente.get("/v1/12/03/1990")
+    [evento] = [e for e in _eventos(buffer) if e["event"] == "autenticacao_recusada"]
+    assert evento["rota"] == "/v1/***"
+    assert "1990" not in buffer.getvalue() and "12/03" not in buffer.getvalue()
 
 
 def test_limitar_texto_nos_limites() -> None:
