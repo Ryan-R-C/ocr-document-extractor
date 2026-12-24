@@ -285,24 +285,31 @@ def test_aviso_sem_teste_do_campo_apagado(rodadas: dict[str, dict[str, Any]]) ->
     texto, avisos = portao.gerar(ajuste, holdout, [rodadas["baseline"]])
 
     assert len(avisos) == 1
-    assert "campo apagado" in avisos[0] and "holdout" in avisos[0] and "6" in avisos[0]
+    assert "campo apagado" in avisos[0] and "holdout" in avisos[0] and "6 campo(s)" in avisos[0]
     assert "usar_ocr_sem_caixa" in avisos[0]
     assert texto.count("> **Aviso:**") == len(avisos)
 
 
+@pytest.mark.parametrize(
+    ("bloco", "esperado"),
+    [
+        ("geral", "2 documento(s) e 0 variante(s)"),
+        ("campo_apagado", "0 documento(s) e 2 variante(s)"),
+    ],
+)
 def test_aviso_de_erro_de_provider_sem_mudar_o_veredito(
-    rodadas: dict[str, dict[str, Any]],
+    rodadas: dict[str, dict[str, Any]], bloco: str, esperado: str
 ) -> None:
     referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
     holdout = copy.deepcopy(rodadas["holdout"])
-    holdout["metricas"]["geral"]["desfechos"]["ERRO_PROVIDER"] = 2
+    holdout["metricas"][bloco]["desfechos"]["ERRO_PROVIDER"] = 2
 
     texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
 
     assert _linha_veredito(texto) == _linha_veredito(referencia)
     assert "Inválido" not in _linha_veredito(texto)
     assert len(avisos) == 1
-    assert "erro de provider" in avisos[0] and "2" in avisos[0] and "holdout" in avisos[0]
+    assert "erro de provider" in avisos[0] and esperado in avisos[0] and "holdout" in avisos[0]
     assert texto.count("> **Aviso:**") == len(avisos)
 
 
