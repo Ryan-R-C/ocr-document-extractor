@@ -67,8 +67,8 @@ def test_reimportar_mantem_particoes_e_casos_de_revisao(
 
     # First batch: import and partition.
     lote1 = todos[:24]
-    _escrever_csv(tmp_path / "lote1.csv", lote1)
-    assert _importar(tmp_path / "lote1.csv", dir_gabarito, manifesto) == 0
+    _escrever_csv(tmp_path / "gabarito.csv", lote1)
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0
     assert main_gabarito(["particionar", "--manifesto", str(manifesto)]) == 0
     atribuidas = {i.sha256: i.particao for i in ler_manifesto(manifesto)}
     assert set(atribuidas.values()) == {"ajuste", "holdout"}
@@ -88,15 +88,15 @@ def test_reimportar_mantem_particoes_e_casos_de_revisao(
     )
     escrever_manifesto(manifesto, [*ler_manifesto(manifesto), revisado])
 
-    # Second batch: the grown folder, one row deliberately removed and one row whose CSV
-    # partition disagrees with the one already assigned.
+    # Second batch: the same CSV, grown, with one row deliberately removed and one row whose
+    # CSV partition disagrees with the one already assigned.
     removido = lote1[5]
     conflitante = lote1[0]
     outra = "ajuste" if atribuidas[conflitante.sha256] == "holdout" else "holdout"
     lote2 = [i for i in lote1 if i is not removido] + todos[31:]
-    _escrever_csv(tmp_path / "lote2.csv", lote2, {conflitante.arquivo: outra})
+    _escrever_csv(tmp_path / "gabarito.csv", lote2, {conflitante.arquivo: outra})
     capsys.readouterr()
-    codigo = _importar(tmp_path / "lote2.csv", dir_gabarito, manifesto)
+    codigo = _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto)
     saida = capsys.readouterr().out
 
     itens = {i.sha256: i for i in ler_manifesto(manifesto)}
@@ -132,6 +132,43 @@ def test_reimportar_mantem_particoes_e_casos_de_revisao(
         assert not [v for v in valores if v in linha], linha
 
 
+def test_importar_so_um_csv_mantem_os_itens_dos_outros(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=24)
+    manifesto = dir_gabarito / "importado.jsonl"
+    lote_a, lote_b = todos[:12], todos[12:]
+    _escrever_csv(tmp_path / "lote_a.csv", lote_a)
+    _escrever_csv(tmp_path / "lote_b.csv", lote_b)
+    codigo = main_gabarito(
+        ["importar-csv", "--csv", str(tmp_path / "lote_a.csv"),
+         "--csv", str(tmp_path / "lote_b.csv"),
+         "--imagens", str(dir_gabarito), "--saida", str(manifesto)]
+    )  # fmt: skip
+    assert codigo == 0
+    assert main_gabarito(["particionar", "--manifesto", str(manifesto)]) == 0
+    antes = {i.sha256: i for i in ler_manifesto(manifesto)}
+    assert {i.particao for i in antes.values()} == {"ajuste", "holdout"}
+
+    # Only one of the two CSVs this time.
+    capsys.readouterr()
+    assert _importar(tmp_path / "lote_a.csv", dir_gabarito, manifesto) == 0
+    saida = capsys.readouterr().out
+
+    depois = {i.sha256: i for i in ler_manifesto(manifesto)}
+    assert set(depois) == set(antes)
+    # Every item of the CSV not passed is still there, unchanged, with its partition.
+    for item in lote_b:
+        assert depois[item.sha256] == antes[item.sha256]
+    # The CSV passed keeps its partitions too.
+    for item in lote_a:
+        assert depois[item.sha256].particao == antes[item.sha256].particao
+    # Nothing is listed as removed for the other CSV.
+    assert not [i.arquivo for i in lote_b if i.arquivo in saida]
+    assert "saíram do manifesto" not in saida
+
+
 def _item(arquivo: str, sha: str, particao: str | None, origem: str) -> ItemGabarito:
     return ItemGabarito.model_validate(
         {
@@ -150,27 +187,45 @@ def _item(arquivo: str, sha: str, particao: str | None, origem: str) -> ItemGaba
 
 
 def test_mescla_casa_pelo_sha256_e_nao_pelo_caminho() -> None:
-    anteriores = [_item("antigo/a.png", "a" * 64, "holdout", "importado:lote1.csv")]
-    novos = [_item("novo/a.png", "a" * 64, None, "importado:lote2.csv")]
-    itens, problemas, removidos = mesclar_com_anterior(novos, anteriores)
+    anteriores = [_item("antigo/a.png", "a" * 64, "holdout", "importado:g.csv")]
+    novos = [_item("novo/a.png", "a" * 64, None, "importado:g.csv")]
+    itens, problemas, removidos = mesclar_com_anterior(novos, anteriores, {"g.csv"})
     assert [(i.arquivo, i.particao) for i in itens] == [("novo/a.png", "holdout")]
     assert problemas == [] and removidos == []
 
 
 def test_mescla_nao_duplica_imagem_de_caso_de_revisao() -> None:
     revisado = _item("imagens/revisao/c.png", "c" * 64, "ajuste", "revisao:caso-1")
-    novos = [_item("c.png", "c" * 64, None, "importado:lote2.csv")]
-    itens, problemas, removidos = mesclar_com_anterior(novos, [revisado])
+    novos = [_item("c.png", "c" * 64, None, "importado:g.csv")]
+    itens, problemas, removidos = mesclar_com_anterior(novos, [revisado], {"g.csv"})
     assert itens == [revisado]
     assert len(problemas) == 1 and "c.png" in problemas[0]
     assert removidos == []
 
 
 def test_mescla_sem_particao_anterior_aceita_a_do_csv() -> None:
-    anteriores = [_item("a.png", "a" * 64, None, "importado:lote1.csv")]
-    novos = [_item("a.png", "a" * 64, "holdout", "importado:lote2.csv")]
-    itens, problemas, _ = mesclar_com_anterior(novos, anteriores)
+    anteriores = [_item("a.png", "a" * 64, None, "importado:g.csv")]
+    novos = [_item("a.png", "a" * 64, "holdout", "importado:g.csv")]
+    itens, problemas, _ = mesclar_com_anterior(novos, anteriores, {"g.csv"})
     assert [i.particao for i in itens] == ["holdout"] and problemas == []
+
+
+def test_mescla_so_remove_itens_dos_csvs_lidos() -> None:
+    lido = _item("a.png", "a" * 64, "ajuste", "importado:a.csv")
+    outro = _item("b.png", "b" * 64, "holdout", "importado:b.csv")
+    sem_nome = _item("s.png", "5" * 64, "holdout", "importado:")
+    itens, problemas, removidos = mesclar_com_anterior([], [lido, outro, sem_nome], {"a.csv"})
+    assert itens == [outro, sem_nome]
+    assert problemas == [] and removidos == ["a.png"]
+
+
+def test_mescla_imagem_que_mudou_de_csv_leva_a_particao() -> None:
+    # The row moved from the RG_ANTIGO CSV to the CIN one; only the CIN CSV is read.
+    anteriores = [_item("a.png", "a" * 64, "holdout", "importado:RG_ANTIGO.csv")]
+    novos = [_item("a.png", "a" * 64, None, "importado:CIN.csv")]
+    itens, problemas, removidos = mesclar_com_anterior(novos, anteriores, {"CIN.csv"})
+    assert [(i.origem, i.particao) for i in itens] == [("importado:CIN.csv", "holdout")]
+    assert problemas == [] and removidos == []
 
 
 def test_manifesto_ilegivel_nao_e_sobrescrito(

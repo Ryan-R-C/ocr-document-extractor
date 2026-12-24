@@ -119,7 +119,7 @@ def main_avaliar(argv: list[str] | None = None) -> int:
 def main_gabarito(argv: list[str] | None = None) -> int:
     from avaliacao import campo_apagado, estratificacao, sintetico
     from avaliacao.gabarito import escrever_manifesto, ler_manifesto, verificar_arquivos
-    from avaliacao.importador import ORIGEM_IMPORTADO, importar_csv, mesclar_com_anterior
+    from avaliacao.importador import csv_de_origem, importar_csv, mesclar_com_anterior
     from avaliacao.particao import FRACAO_HOLDOUT, atribuir_particoes
 
     parser = argparse.ArgumentParser(prog="gabarito", description="Ferramentas do gabarito.")
@@ -146,7 +146,8 @@ def main_gabarito(argv: list[str] | None = None) -> int:
         "--saida",
         type=Path,
         required=True,
-        help="manifesto; se já existir, mantém as partições atribuídas e os casos de revisão",
+        help="manifesto; se já existir, só tira dele as linhas removidas dos CSVs lidos agora "
+        "e mantém as partições atribuídas",
     )
 
     p = sub.add_parser("particionar", help="atribui ajuste/holdout aos itens sem partição")
@@ -205,9 +206,11 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                     continue
                 vistos[item.arquivo] = caminho_csv.name
                 itens.append(item)
+        lidos = {c.name for c in arquivos_csv}
         removidos: list[str] = []
         if args.saida.exists():
-            # Re-import: assigned partitions and review cases survive (invariant 12).
+            # Re-import: assigned partitions, review cases and the items of CSVs not read
+            # this time survive (invariant 12).
             try:
                 anteriores = ler_manifesto(args.saida)
             except ValueError as erro:
@@ -217,18 +220,22 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                     f"erro: manifesto em --saida ilegível ({local}); nada gravado", file=sys.stderr
                 )
                 return 2
-            itens, problemas_mescla, removidos = mesclar_com_anterior(itens, anteriores)
+            itens, problemas_mescla, removidos = mesclar_com_anterior(itens, anteriores, lidos)
             problemas += problemas_mescla
         escrever_manifesto(args.saida, itens)
-        importados = sum(1 for i in itens if (i.origem or "").startswith(ORIGEM_IMPORTADO))
-        mantidos = len(itens) - importados
+        origens = [csv_de_origem(i) for i in itens]
+        importados = sum(1 for o in origens if o in lidos)
+        de_outros_csvs = sum(1 for o in origens if o is not None and o not in lidos)
+        outra_origem = sum(1 for o in origens if o is None)
         print(f"{importados} itens importados; {len(problemas)} problemas")
         for problema in problemas:
             print(f"  {problema}")
-        if mantidos:
-            print(f"{mantidos} itens de outra origem mantidos (revisão conferida, por exemplo)")
+        if de_outros_csvs:
+            print(f"{de_outros_csvs} itens de CSVs não lidos agora mantidos como estavam")
+        if outra_origem:
+            print(f"{outra_origem} itens de outra origem mantidos (revisão conferida, por exemplo)")
         if removidos:
-            print(f"{len(removidos)} itens importados antes saíram do manifesto (fora dos CSVs):")
+            print(f"{len(removidos)} itens dos CSVs lidos saíram do manifesto (linha removida):")
             for arquivo in removidos:
                 print(f"  {arquivo}")
         return 1 if problemas else 0

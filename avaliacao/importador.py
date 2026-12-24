@@ -9,12 +9,14 @@ Se o gabarito existente estiver em outro formato, este módulo ganha um leitor n
 o manifesto de saída é sempre o mesmo.
 
 Re-importing over an existing manifest goes through `mesclar_com_anterior`: an assigned
-partition never changes and items that came from elsewhere (review cases) are kept.
+partition never changes, and items from elsewhere (review cases, CSVs not read this time)
+are kept.
 """
 
 from __future__ import annotations
 
 import csv
+from collections.abc import Collection
 from pathlib import Path
 from typing import NamedTuple
 
@@ -28,7 +30,7 @@ class Mesclagem(NamedTuple):
     itens: list[ItemGabarito]
     problemas: list[str]
     removidos: list[str]
-    """`arquivo` of each previously imported item that is in no CSV any more."""
+    """`arquivo` of each previous item of a CSV read in this run whose row is gone."""
 
 
 def _valor(texto: str, caixa: str | None) -> ValorGabarito | None:
@@ -89,26 +91,37 @@ def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarit
     return itens, problemas
 
 
-def _importado(item: ItemGabarito) -> bool:
-    return (item.origem or "").startswith(ORIGEM_IMPORTADO)
+def csv_de_origem(item: ItemGabarito) -> str | None:
+    """Name of the CSV an item was imported from: "" when its origem names none, and None
+    when it did not come from a CSV (a review case, for example)."""
+    origem = item.origem or ""
+    if not origem.startswith(ORIGEM_IMPORTADO):
+        return None
+    return origem.removeprefix(ORIGEM_IMPORTADO)
 
 
-def mesclar_com_anterior(novos: list[ItemGabarito], anteriores: list[ItemGabarito]) -> Mesclagem:
+def mesclar_com_anterior(
+    novos: list[ItemGabarito], anteriores: list[ItemGabarito], csvs_lidos: Collection[str]
+) -> Mesclagem:
     """Merges a fresh import with the manifest it replaces. Pure: touches no file.
+
+    `csvs_lidos` are the names of the CSVs read in this run, as `origem` records them.
 
     - Items are matched by sha256, not by path, and the assigned `particao` is carried
       over. A CSV partition that differs from the assigned one is a problem, and the
       assigned one stays: a partition is assigned once and never changes.
     - Previous items that did not come from a CSV (e.g. `revisao:`) are kept as they are;
       a CSV row with the same image is a problem and is not added a second time.
-    - Previously imported items that are in no CSV any more are dropped and listed in
-      `removidos`, so a deliberately removed row stays removed.
+    - A previously imported item with no row in this run is dropped and listed in
+      `removidos` only when its origem names a CSV read in this run, so a deliberately
+      removed row stays removed. Items from a CSV not read this time, or whose origem names
+      no CSV, are kept as they are, partition included.
 
     Messages carry `arquivo` and partition names only, never field values."""
-    mantidos = [i for i in anteriores if not _importado(i)]
+    lidos = {nome for nome in csvs_lidos if nome}
     # reversed(): with a repeated sha256, the first item of the manifest wins.
-    mantido_por_sha = {i.sha256: i for i in reversed(mantidos)}
-    importado_por_sha = {i.sha256: i for i in reversed(anteriores) if _importado(i)}
+    mantido_por_sha = {i.sha256: i for i in reversed(anteriores) if csv_de_origem(i) is None}
+    importado_por_sha = {i.sha256: i for i in reversed(anteriores) if csv_de_origem(i) is not None}
     itens: list[ItemGabarito] = []
     problemas: list[str] = []
     for novo in novos:
@@ -130,6 +143,18 @@ def mesclar_com_anterior(novos: list[ItemGabarito], anteriores: list[ItemGabarit
                 f"{anterior.particao}; mantida {anterior.particao}"
             )
         itens.append(novo.model_copy(update={"particao": anterior.particao}))
+
     vistos = {i.sha256 for i in novos}
-    removidos = [i.arquivo for i in anteriores if _importado(i) and i.sha256 not in vistos]
-    return Mesclagem([*itens, *mantidos], problemas, removidos)
+    preservados: list[ItemGabarito] = []
+    removidos: list[str] = []
+    for item in anteriores:
+        origem_csv = csv_de_origem(item)
+        if origem_csv is None:
+            preservados.append(item)
+        elif item.sha256 in vistos:
+            continue  # replaced by this run's row, partition carried over
+        elif origem_csv in lidos:
+            removidos.append(item.arquivo)
+        else:
+            preservados.append(item)
+    return Mesclagem([*itens, *preservados], problemas, removidos)

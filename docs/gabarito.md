@@ -160,10 +160,12 @@ existente estiver em outro formato, basta escrever outro leitor para o mesmo man
 matched by sha256, not by path, and keep the partition already assigned; a `particao` in the
 CSV that differs from it is reported as a problem and ignored. Items that did not come from a
 CSV, such as reviewed cases (`origem = "revisao:…"`), are kept, and a CSV row with the same
-image is reported and not added. Previously imported items that are in no CSV any more are
-dropped and listed by `arquivo`, so a row removed on purpose stays removed; if it comes back
-later, it is a new item and is partitioned again. If the existing manifest cannot be read,
-nothing is written (exit code 2).
+image is reported and not added. A previously imported item whose row is gone is dropped and
+listed by `arquivo` only when its `origem` names a CSV read in this run, so a row removed on
+purpose stays removed; if it comes back later, it is a new item and is partitioned again.
+Items imported from a CSV not passed this time (importing only `RG_ANTIGO.csv` into the full
+manifest, for example), or whose `origem` names no CSV, are kept as they are, partition
+included. If the existing manifest cannot be read, nothing is written (exit code 2).
 
 ## Teste do campo apagado
 
