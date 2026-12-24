@@ -47,27 +47,60 @@ CHAVES_SENSIVEIS = frozenset(
     }
 )
 
+# Ids and hashes are kept whole and never reach `_PADROES`, even where they hold a run of
+# digits: a uuid not glued to a digit (`str(uuid.uuid4())`, in any letter case, also inside a
+# path or right after a letter) and a word of 16 or more lowercase hex characters with at
+# least one letter in it (sha256 and the like). A word made only of digits is not a hash.
+_PROTEGIDOS = re.compile(
+    r"(?<!\d)[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?!\d)"
+    r"|(?<![0-9A-Za-z])(?=[0-9]*[a-f])[0-9a-f]{16,}(?![0-9A-Za-z])"
+)
+
+# `(?<!\d)` and `(?!\d)` instead of `\b`: letters and `_` are word characters too, so `\b`
+# let a CPF or a date written right next to one ("cpf104...", "/a01/02/2020") through. A
+# digit next to the match still means a longer number, which is not the document's.
 _PADROES: tuple[re.Pattern[str], ...] = (
-    # CNPJ (inclui alfanumérico) antes do CPF
-    re.compile(r"\b[0-9A-Z]{2}\.?[0-9A-Z]{3}\.?[0-9A-Z]{3}/?[0-9A-Z]{4}-?\d{2}\b"),
-    re.compile(r"\b\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}\b"),  # CPF (also space-separated)
-    re.compile(r"\b\d{3}\.\d{5}\.\d{2}-\d\b"),  # PIS/NIT formatted (bare digits: below)
-    re.compile(r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b"),  # datas dd/mm/aaaa
-    re.compile(r"\b\d{2} \d{2} \d{4}\b"),  # dates as "dd mm yyyy"
-    re.compile(r"(?<![\d\-T:])\d{4}-\d{2}-\d{2}(?![T\d])"),  # datas ISO soltas (não timestamps)
-    re.compile(r"\b\d{2}[. ]?\d{3}[. ]?\d{3}[- ]?[\dXx]\b"),  # RG com DV
-    # Digit groups printed with spaces (CNS "700 0000 0000 0000", título "0000 0000 0000").
-    re.compile(r"\b\d{3,4}(?: \d{4}){2,3}\b"),
+    # CNPJ (inclui alfanumérico) antes do CPF. Fully formatted, its shape sets it apart
+    # from a letter right next to it. Bare or partly formatted, an uppercase letter next to
+    # it may belong to it ("CPF" before 11 digits is 14 such characters), so only a
+    # character outside [0-9A-Z] ends it.
+    re.compile(r"(?<!\d)[0-9A-Z]{2}\.[0-9A-Z]{3}\.[0-9A-Z]{3}/[0-9A-Z]{4}-\d{2}(?!\d)"),
     re.compile(
-        r"(?<![0-9a-f\-])\d{7,}(?![0-9a-f\-])"
-    ),  # sequências longas de dígitos (fora de hashes/uuids)
+        r"(?<![0-9A-Z])[0-9A-Z]{2}\.?[0-9A-Z]{3}\.?[0-9A-Z]{3}/?[0-9A-Z]{4}-?\d{2}(?![0-9A-Z])"
+    ),
+    re.compile(r"(?<!\d)\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}(?!\d)"),  # CPF (also with spaces)
+    re.compile(r"(?<!\d)\d{3}\.\d{5}\.\d{2}-\d(?!\d)"),  # PIS/NIT formatted (bare digits: below)
+    # Dates dd/mm/yyyy with the same separator twice, next to anything but a digit.
+    re.compile(r"(?<!\d)\d{1,2}([/.\-])\d{1,2}\1\d{2,4}(?!\d)"),
+    # Mixed separators only between word boundaries, as before: in `versao_pipeline`,
+    # "regras:1.0-1234abcd" (rule-set version and hash) is not a date.
+    re.compile(r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b"),
+    re.compile(r"(?<!\d)\d{2} \d{2} \d{4}(?!\d)"),  # dates as "dd mm yyyy"
+    re.compile(r"(?<![\d\-T:])\d{4}-\d{2}-\d{2}(?![T\d])"),  # datas ISO soltas (não timestamps)
+    re.compile(r"(?<!\d)\d{2}[. ]?\d{3}[. ]?\d{3}[- ]?[\dXx](?!\d)"),  # RG com DV
+    # Digit groups printed with spaces (CNS "700 0000 0000 0000", título "0000 0000 0000").
+    re.compile(r"(?<!\d)\d{3,4}(?: \d{4}){2,3}(?!\d)"),
+    # Long digit runs. Not next to a-f or "-": that keeps short hashes whole, such as the
+    # 8-character prompt hash in `versao_pipeline`.
+    re.compile(r"(?<![0-9a-f\-])\d{7,}(?![0-9a-f\-])"),
 )
 
 
-def mascarar_texto(texto: str) -> str:
+def _mascarar_trecho(texto: str) -> str:
     for padrao in _PADROES:
         texto = padrao.sub(MASCARA, texto)
     return texto
+
+
+def mascarar_texto(texto: str) -> str:
+    """Masks CPF, CNPJ, dates, RG and long digit runs; ids and hashes stay as they are."""
+    partes: list[str] = []
+    inicio = 0
+    for protegido in _PROTEGIDOS.finditer(texto):
+        partes += [_mascarar_trecho(texto[inicio : protegido.start()]), protegido.group()]
+        inicio = protegido.end()
+    partes.append(_mascarar_trecho(texto[inicio:]))
+    return "".join(partes)
 
 
 # Ends a text cut by `limitar_texto`; counted within the limit.
