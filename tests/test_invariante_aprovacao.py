@@ -9,21 +9,24 @@ Each case runs the deterministic chain of `app/core/pipeline.py` on a synthetic 
 and `decidir`. In the base document every critical field meets all the conditions, and the
 control case shows that it is approved. Every other case takes one condition away from one
 field and checks that the field is blocked for that reason, so the document is never
-APROVADO. Only synthetic values; no provider is called.
+APROVADO. A guard at the end runs scenarios of each subtype through the real pipeline, with
+the fake providers, to keep this re-composed chain in step with it. Only synthetic values;
+no provider is called.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, astuple, dataclass, replace
 from datetime import date
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 
 from app.api.contrato import (
     UF,
     Lado,
+    RequisicaoExtracao,
     StatusDocumento,
     StatusLeitura,
     StatusValidacao,
@@ -35,6 +38,8 @@ from app.core.decisao import Decisao, aplicar_releituras, decidir, preparar_camp
 from app.core.erros import FalhaExtracao
 from app.core.pipeline import parametros_regras
 from app.core.releitura import CampoParaReler, planejar, votar
+from app.montagem import criar_esteira
+from app.providers.fake.gravacoes import Gravacao
 from app.providers.interfaces import (
     Caixa,
     CampoLido,
@@ -55,9 +60,10 @@ from app.schemas.campos import (
     Escrita,
     Verificador,
     campos_do_subtipo,
+    nomes_criticos,
 )
 from app.schemas.normalizacao import TipoValor
-from tests.conftest import NOME_SINTETICO, cpf_sintetico
+from tests.conftest import NOME_SINTETICO, b64, cpf_sintetico, imagem_png
 
 SETTINGS = Settings(_env_file=None)
 # Fixed processing date: what the rule engine says must not depend on the clock.
@@ -244,14 +250,21 @@ def _cenario(subtipo: Subtipo) -> Cenario:
     )
 
 
+def _caixa_rotulo(linha: int) -> Caixa:
+    return Caixa(20, 40 + 50 * linha, 220, 24)
+
+
+def _caixa_valor(linha: int) -> Caixa:
+    return Caixa(260, 40 + 50 * linha, 260, 24)
+
+
 def _ocr(subtipo: Subtipo, valores: dict[str, str | None]) -> LeituraTexto:
     """One line per field: the label, and the value to its right on the same line."""
     palavras: list[Palavra] = []
     for linha, (nome, valor) in enumerate(valores.items()):
-        y = 40 + 50 * linha
-        palavras.append(Palavra(len(palavras), _rotulo(subtipo, nome), Caixa(20, y, 220, 24), 0.95))
+        palavras.append(Palavra(len(palavras), _rotulo(subtipo, nome), _caixa_rotulo(linha), 0.95))
         if valor is not None:
-            palavras.append(Palavra(len(palavras), valor, Caixa(260, y, 260, 24), 0.95))
+            palavras.append(Palavra(len(palavras), valor, _caixa_valor(linha), 0.95))
     return LeituraTexto(
         palavras=palavras,
         resposta_bruta={},
@@ -564,3 +577,104 @@ def test_handwritten_without_two_agreeing_models_is_never_approved(
     c = _manuscrito(monkeypatch, subtipo, definicao.nome)
     razoes = _razoes(remover(c, definicao.nome), definicao.nome)
     assert esperadas & set(razoes), razoes
+
+
+# --- The re-composed chain against the real pipeline --------------------------------------
+# `_decidir` re-composes the steps of `Esteira._executar`. This guard runs a few scenarios
+# per subtype through the real pipeline, with the fake providers replaying the scenario, and
+# checks that both decide alike. If the pipeline changes the order or the inputs of a step,
+# it fails here instead of leaving the cases above testing a stale copy.
+
+
+def _releitura_corrige_com_ocr(c: Cenario, nome: str) -> Cenario:
+    """The VLM misreads the field; the escalation model reads the printed value, which the
+    OCR confirms. Two of three agree with the OCR among them, so the field is approved with
+    the re-read's value."""
+    definicao = mod_campos.definicao(c.subtipo, nome)
+    assert definicao is not None
+    certo = c.vlm[nome]
+    errado = replace(certo, texto_literal=_outro_valor(definicao, certo.texto_literal))
+    return replace(c, vlm={**c.vlm, nome: errado}, releitura=(nome, certo, MODELO_ESCALADA))
+
+
+def _casos_esteira() -> list[Any]:
+    casos = []
+    for subtipo in DOCUMENTOS:
+        c = _cenario(subtipo)
+        nome = nomes_criticos(subtipo)[0]
+        invalido = next(d.nome for s, d in COM_VALOR_INVALIDO if s is subtipo)
+        for rotulo, cenario in (
+            ("aprovado", c),
+            (f"{nome}-sem_ancora", _sem_ancora(c, nome)),
+            (f"{nome}-sem_ancora_releitura_sem_ocr", _sem_ancora_releitura_sem_ocr(c, nome)),
+            (f"{nome}-releitura_corrige_com_ocr", _releitura_corrige_com_ocr(c, nome)),
+            (f"{invalido}-valor_invalido", _com_valor_invalido(c, invalido)),
+        ):
+            casos.append(pytest.param(cenario, id=f"{subtipo.value}-{rotulo}"))
+    return casos
+
+
+def _gravacao(c: Cenario) -> Gravacao:
+    """What the fake providers replay: the VLM's and the OCR's reads, a box per line for the
+    crops, and the escalation model's re-read when the scenario has one."""
+    leitura_visual = _leitura_visual(c)
+    dados: dict[str, Any] = {
+        "leitura_visual": {
+            "tipo_documento_detectado": leitura_visual.tipo_documento_detectado,
+            "subtipo": c.subtipo,
+            "uf": leitura_visual.uf,
+            "lado": leitura_visual.lado,
+            "modelo": MODELO_PRINCIPAL,
+            "campos": {n: asdict(lido) for n, lido in c.vlm.items()},
+        },
+        "leitura_texto": {
+            "palavras": [
+                {"id": p.id, "texto": p.texto, "caixa": astuple(p.caixa)}
+                for p in _ocr(c.subtipo, c.ocr).palavras
+            ]
+        },
+        "caixas": {n: astuple(_caixa_valor(linha)) for linha, n in enumerate(c.ocr)},
+    }
+    if c.releitura is not None:
+        nome, lido, modelo = c.releitura
+        dados["releituras"] = {nome: {**asdict(lido), "modelo": modelo}}
+    return Gravacao.model_validate(dados)
+
+
+def _valores(decisao: Decisao) -> dict[str, tuple[object, ...]]:
+    """Each field's value and statuses. Not the motivos: the pipeline re-reads every critical
+    field it cannot anchor, and the fake answers ILEGIVEL when the scenario recorded no
+    re-read, which adds LEITURAS_DIVERGENTES; `_decidir` re-reads only what the scenario
+    says. The blocks and the status are the same either way."""
+    return {
+        n: (f.valor, f.valor_normalizado, f.status_leitura, f.status_validacao)
+        for n, f in decisao.campos.items()
+    }
+
+
+CASOS_ESTEIRA = _casos_esteira()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("c", CASOS_ESTEIRA)
+async def test_recomposed_chain_decides_like_the_real_pipeline(
+    settings: Settings, gravar: Callable[[bytes, Gravacao], str], c: Cenario
+) -> None:
+    config = settings.model_copy(update={"regras_data_processamento": DATA_PROCESSAMENTO})
+    conteudo = imagem_png(700, tamanho=(800, 700))
+    gravar(conteudo, _gravacao(c))
+    tipo = _leitura_visual(c).tipo_documento_detectado
+    assert tipo is not None
+
+    resultado = await criar_esteira(config).processar(
+        "id", RequisicaoExtracao(tipo_documento=tipo, imagem_base64=b64(conteudo))
+    )
+
+    real = resultado.rastro.decisao
+    assert real is not None, resultado.falha
+    recomposta = _decidir(c)
+    assert real.status is recomposta.status
+    assert real.bloqueios == recomposta.bloqueios
+    assert _valores(real) == _valores(recomposta)
+    if c.releitura is not None:
+        assert resultado.rastro.releituras[c.releitura[0]].executada
