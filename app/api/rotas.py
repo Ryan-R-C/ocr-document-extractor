@@ -25,6 +25,9 @@ from app.api.contrato import (
 
 router = APIRouter()
 
+# Ids are `str(uuid.uuid4())`: 36 characters, the width of the id columns.
+TAMANHO_ID = 36
+
 _ERRO = {"model": RespostaErro}
 
 RESPOSTAS_EXTRACAO: dict[int | str, dict[str, Any]] = {
@@ -122,11 +125,20 @@ async def extrair_assincrono(requisicao: RequisicaoExtracao, request: Request) -
     "Só o sistema que criou a extração a enxerga; para os outros, 404 como id desconhecido.",
 )
 async def consultar(id_processamento: str, request: Request) -> JSONResponse:
-    request.state.id_processamento = id_processamento[:36]
-    servico = request.app.state.servico
-    resultado = await servico.consultar(
-        id_processamento[:36], sistema=sistema_da_requisicao(request)
-    )
+    from app.servico import extracao_nao_encontrada
+
+    # At most an id's worth of the caller's string goes into logs and the error body.
+    id_limitado = id_processamento[:TAMANHO_ID]
+    request.state.id_processamento = id_limitado
+    if len(id_processamento) > TAMANHO_ID:
+        # Longer than any id, so unknown. Looking up its first 36 characters instead would
+        # answer with the extraction that has that id.
+        resultado = extracao_nao_encontrada(id_limitado)
+    else:
+        servico = request.app.state.servico
+        resultado = await servico.consultar(
+            id_processamento, sistema=sistema_da_requisicao(request)
+        )
     return JSONResponse(
         status_code=resultado.http_status, content=resultado.corpo, headers=resultado.headers
     )

@@ -81,6 +81,20 @@ def erro_simples(
     ).model_dump(mode="json", exclude_none=True)
 
 
+def extracao_nao_encontrada(id_processamento: str) -> RespostaServico:
+    """The 404 of the lookup: unknown id, another system's extraction or expired result."""
+    return RespostaServico(
+        id_processamento,
+        404,
+        erro_simples(
+            id_processamento,
+            CodigoErro.NAO_ENCONTRADO,
+            MotivoErro.EXTRACAO_NAO_ENCONTRADA,
+            AcaoSugerida.CORRIGIR_REQUISICAO,
+        ),
+    )
+
+
 def _status_registro(resultado: ResultadoPipeline) -> str:
     if resultado.resposta is not None:
         return resultado.resposta.status.value
@@ -228,16 +242,7 @@ class ServicoExtracao:
             return RespostaServico(
                 id_processamento, tarefa.http_status, json.loads(tarefa.corpo_erro)
             )
-        return RespostaServico(
-            id_processamento,
-            404,
-            erro_simples(
-                id_processamento,
-                CodigoErro.NAO_ENCONTRADO,
-                MotivoErro.EXTRACAO_NAO_ENCONTRADA,
-                AcaoSugerida.CORRIGIR_REQUISICAO,
-            ),
-        )
+        return extracao_nao_encontrada(id_processamento)
 
     async def processar_tarefa(self, tarefa: TarefaExtracao) -> str:
         """Roda uma tarefa reservada. Devolve `concluida`, `devolvida` (erro transitório
