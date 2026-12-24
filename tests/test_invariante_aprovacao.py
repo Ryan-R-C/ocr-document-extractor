@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
+from typing import NamedTuple
 
 import pytest
 
@@ -141,27 +142,41 @@ DOCUMENTOS: dict[Subtipo, dict[str, str]] = {
     Subtipo.CTPS_DIGITAL: {"cpf": CPF},
 }
 
+
+class ValorInvalido(NamedTuple):
+    valor: str
+    # The blocking reason it must cause: a failure in the rule engine (validacao_*), or no
+    # normalised value when the normaliser rejects it.
+    razao: str
+
+
+INVALIDO = "validacao_invalido"
+SUSPEITO = "validacao_suspeito"
+SEM_NORMALIZADO = "sem_valor_normalizado"
+
 # A value per critical field that the deterministic code rejects. The VLM and the OCR both
 # read it, so the read stays LEGIVEL and anchored and only the validation fails.
-VALORES_INVALIDOS: dict[str, str] = {
-    "cpf": _trocar_dv(CPF),
-    "numero_rg": _trocar_dv(RG_SP),  # SP check digit
-    "numero_registro": _trocar_dv(REGISTRO_CNH),
-    "data_nascimento": "12/03/1885",  # before the minimum year
-    "data_expedicao": "04/08/2030",  # after the processing date
-    "categoria": "BC",  # outside the closed list
-    "numero_ctps": "471",  # neither 7 digits nor the old 5 or 6
-    "serie_ctps": "04",  # neither 4 digits nor the old 3 to 5
-    "uf_emissao": "XX",  # not a UF: no normalised value
-    "uf_ctps": "XX",
+VALORES_INVALIDOS: dict[str, ValorInvalido] = {
+    "cpf": ValorInvalido(_trocar_dv(CPF), INVALIDO),
+    "numero_rg": ValorInvalido(_trocar_dv(RG_SP), INVALIDO),  # SP check digit
+    "numero_registro": ValorInvalido(_trocar_dv(REGISTRO_CNH), INVALIDO),
+    "data_nascimento": ValorInvalido("12/03/1885", INVALIDO),  # before the minimum year
+    "data_expedicao": ValorInvalido("04/08/2030", INVALIDO),  # after the processing date
+    "categoria": ValorInvalido("BC", INVALIDO),  # outside the closed list
+    "numero_ctps": ValorInvalido("471", SUSPEITO),  # neither 7 digits nor the old 5 or 6
+    "serie_ctps": ValorInvalido("04", SUSPEITO),  # neither 4 digits nor the old 3 to 5
+    # No rule checks a UF field on its own: the normaliser rejects what is not a UF.
+    "uf_emissao": ValorInvalido("XX", SEM_NORMALIZADO),
+    "uf_ctps": ValorInvalido("XX", SEM_NORMALIZADO),
 }
-VALORES_INVALIDOS_POR_SUBTIPO: dict[tuple[Subtipo, str], str] = {
+VALORES_INVALIDOS_POR_SUBTIPO: dict[tuple[Subtipo, str], ValorInvalido] = {
     # Issuing body of another UF than the one printed in uf_emissao.
-    (Subtipo.RG_ANTIGO, "orgao_emissor"): "SSP/RJ",
-    (Subtipo.RG_2018_2022, "orgao_emissor"): "SSP/RJ",
+    (Subtipo.RG_ANTIGO, "orgao_emissor"): ValorInvalido("SSP/RJ", SUSPEITO),
+    (Subtipo.RG_2018_2022, "orgao_emissor"): ValorInvalido("SSP/RJ", SUSPEITO),
     # Indeterminate validity only for whoever was 60 or older at expedition.
-    (Subtipo.CIN, "validade"): "INDETERMINADA",
-    (Subtipo.CNH, "validade"): "10/05/2021",  # expires before the issue date
+    (Subtipo.CIN, "validade"): ValorInvalido("INDETERMINADA", INVALIDO),
+    # Expires before the issue date.
+    (Subtipo.CNH, "validade"): ValorInvalido("10/05/2021", INVALIDO),
 }
 # Critical fields that no transcribed value can make fail. They are still covered by the
 # cases that force a failing result from the rule engine.
@@ -177,7 +192,7 @@ FONTES_DA_DEDUCAO: dict[Deducao, tuple[str, ...]] = {
 }
 
 
-def _valor_invalido(subtipo: Subtipo, nome: str) -> str | None:
+def _valor_invalido(subtipo: Subtipo, nome: str) -> ValorInvalido | None:
     return VALORES_INVALIDOS_POR_SUBTIPO.get((subtipo, nome), VALORES_INVALIDOS.get(nome))
 
 
@@ -427,6 +442,14 @@ def test_one_condition_removed_is_never_approved(
     assert esperadas & set(razoes), razoes
 
 
+def _com_valor_invalido(c: Cenario, nome: str) -> Cenario:
+    """The VLM and the OCR both read the field's failing value."""
+    invalido = _valor_invalido(c.subtipo, nome)
+    assert invalido is not None
+    lido = replace(c.vlm[nome], texto_literal=invalido.valor)
+    return replace(c, vlm={**c.vlm, nome: lido}, ocr={**c.ocr, nome: invalido.valor})
+
+
 @pytest.mark.parametrize(
     ("subtipo", "definicao"), COM_VALOR_INVALIDO, ids=_ids(COM_VALOR_INVALIDO, "-valor_invalido")
 )
@@ -434,19 +457,16 @@ def test_one_condition_removed_is_never_approved(
 def test_value_that_fails_validation_is_never_approved(
     subtipo: Subtipo, definicao: DefinicaoCampo, aprovar_nao_verificavel: bool
 ) -> None:
-    """The real rule engine on a real failing value. The failure is never only
-    NAO_VERIFICAVEL, so not even APROVAR_CRITICO_NAO_VERIFICAVEL lets it through."""
-    valor = _valor_invalido(subtipo, definicao.nome)
-    assert valor is not None
-    c = _cenario(subtipo)
-    lido = replace(c.vlm[definicao.nome], texto_literal=valor)
-    c = replace(c, vlm={**c.vlm, definicao.nome: lido}, ocr={**c.ocr, definicao.nome: valor})
+    """The real rule engine on a real value that fails in the rule engine or is rejected by
+    the normaliser. Either way the reason is never only NAO_VERIFICAVEL, so not even
+    APROVAR_CRITICO_NAO_VERIFICAVEL lets it through."""
+    invalido = _valor_invalido(subtipo, definicao.nome)
+    assert invalido is not None
+    c = _com_valor_invalido(_cenario(subtipo), definicao.nome)
 
     razoes = _razoes(c, definicao.nome, aprovar_nao_verificavel=aprovar_nao_verificavel)
 
-    assert {"validacao_invalido", "validacao_suspeito", "sem_valor_normalizado"} & set(razoes), (
-        razoes
-    )
+    assert invalido.razao in razoes, razoes
     assert not any(r.startswith(("leitura_", "ancoragem_")) for r in razoes), razoes
 
 
