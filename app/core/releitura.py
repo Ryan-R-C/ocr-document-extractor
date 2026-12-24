@@ -27,7 +27,7 @@ from app.core.ancoragem import (
     ocr_concorda,
 )
 from app.core.digitos import ResultadoDigitos
-from app.providers.interfaces import ErroProvider, LeituraTexto, Releitura
+from app.providers.interfaces import ErroProvider, LeituraTexto, MetricasChamada, Releitura
 from app.schemas.campos import DefinicaoCampo, Escrita
 
 IMPLEMENTADO = True
@@ -58,6 +58,16 @@ class ResultadoReleitura:
     ocr_concorda: bool = False
     modelos_diferentes: bool = False
     ancoragem_final: ResultadoAncoragem | None = None
+    # Calls billed by a re-read that failed (a response that arrived but was unusable). Cost
+    # only: the field stays without a re-read, exactly as with an unbilled failure.
+    chamadas_falha: tuple[MetricasChamada, ...] = ()
+
+    @property
+    def chamadas(self) -> tuple[MetricasChamada, ...]:
+        """Every call billed for this re-read, whether or not its response was usable."""
+        if self.releitura is not None:
+            return self.releitura.chamadas
+        return self.chamadas_falha
 
     @property
     def dupla_leitura(self) -> bool:
@@ -203,7 +213,8 @@ async def executar(
     modelo_principal: str,
 ) -> dict[str, ResultadoReleitura]:
     """Uma releitura por campo, em paralelo. Falha do provider numa releitura não derruba o
-    documento: o campo fica sem releitura (e, portanto, em revisão)."""
+    documento: o campo fica sem releitura (e, portanto, em revisão). A call the provider
+    billed before failing is kept in `chamadas_falha`, for the cost only."""
 
     async def um(nome: str, disparo: Disparo) -> ResultadoReleitura:
         if not tem_caixa(nome):
@@ -218,6 +229,7 @@ async def executar(
                 executada=False,
                 disparo=disparo,
                 motivo_nao_executada=f"erro_provider:{type(erro).__name__}",
+                chamadas_falha=erro.chamadas,
             )
         return votar(
             campos[nome],

@@ -70,6 +70,24 @@ def mascarar_texto(texto: str) -> str:
     return texto
 
 
+# Ends a text cut by `limitar_texto`; counted within the limit.
+MARCA_CORTE = "…"
+
+
+def limitar_texto(texto: str, maximo: int) -> str:
+    """At most `maximo` characters of a caller-supplied string, for a log field.
+
+    Masks before cutting, so a cut through a CPF or a date cannot leave a fragment the
+    patterns no longer recognise. A cut text ends in `MARCA_CORTE`.
+    """
+    if maximo < len(MARCA_CORTE):
+        raise ValueError(f"maximo must be at least {len(MARCA_CORTE)}")
+    texto = mascarar_texto(texto)
+    if len(texto) <= maximo:
+        return texto
+    return texto[: maximo - len(MARCA_CORTE)] + MARCA_CORTE
+
+
 def _mascarar(valor: Any, chave: str | None = None) -> Any:
     if chave is not None and chave.lower() in CHAVES_SENSIVEIS:
         return MASCARA if valor not in (None, "", [], {}) else valor

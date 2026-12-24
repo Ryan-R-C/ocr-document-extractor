@@ -15,13 +15,14 @@ import shutil
 import stat
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
 
 from app import chave_api
-from app.api.autenticacao import AutenticacaoChaveApi, hash_chave
+from app.api.autenticacao import TAMANHO_MAXIMO_LOG, AutenticacaoChaveApi, hash_chave
 from app.armazenamento import auditoria
 from app.config import Settings
 from app.logs import configurar_logs
@@ -686,6 +687,34 @@ def test_recusa_registra_a_rota_sem_query(settings, servico) -> None:
     assert evento["rota"] == "/v1/extracoes/abc"
     # O serviço não registra a query (o log do próprio cliente de teste, httpx, não conta).
     assert all("segredo" not in json.dumps(e) for e in eventos if e.get("logger") != "httpx2")
+
+
+def _evento_de_recusa(cliente: TestClient, metodo: str, caminho: str) -> dict[str, Any]:
+    buffer = io.StringIO()
+    configurar_logs("DEBUG", json=True, stream=buffer)
+    _assert_401(cliente.request(metodo, caminho), "CHAVE_API_AUSENTE")
+    eventos = [json.loads(linha) for linha in buffer.getvalue().splitlines() if linha.strip()]
+    [evento] = [e for e in eventos if e["event"] == "autenticacao_recusada"]
+    return evento
+
+
+def test_recusa_limita_a_rota_registrada(settings, servico) -> None:
+    """One unauthenticated request cannot put an unbounded path into the log; the route
+    prefix stays recognisable (decision 163)."""
+    cliente = montar_cliente(settings, servico, chave=None)  # criar_app reconfigures the logs
+    prefixo = "/v1/extracoes/9b1c2d3e-1234-4abc-8def-1234567890ab"
+    evento = _evento_de_recusa(cliente, "GET", prefixo + "z" * 300)
+    assert evento["rota"] == (prefixo + "z" * 300)[: TAMANHO_MAXIMO_LOG - 1] + "…"
+    # At the bound, the path is logged whole.
+    no_limite = prefixo + "z" * (TAMANHO_MAXIMO_LOG - len(prefixo))
+    assert _evento_de_recusa(cliente, "GET", no_limite)["rota"] == no_limite
+
+
+def test_recusa_limita_o_metodo_registrado(settings, servico) -> None:
+    cliente = montar_cliente(settings, servico, chave=None)  # criar_app reconfigures the logs
+    evento = _evento_de_recusa(cliente, "X" * 300, "/v1/extracoes")
+    assert evento["metodo"] == "X" * (TAMANHO_MAXIMO_LOG - 1) + "…"
+    assert evento["rota"] == "/v1/extracoes"
 
 
 def test_cli_gerar_explica_a_rotacao(capsys) -> None:

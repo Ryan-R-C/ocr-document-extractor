@@ -7,6 +7,7 @@ tokens e custo e devolve `MetricasChamada` em toda chamada.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -30,7 +31,16 @@ class QualidadeCaptura(StrEnum):
 
 
 class ErroProvider(Exception):
-    """Provider falhou depois das novas tentativas do adaptador."""
+    """Provider falhou depois das novas tentativas do adaptador.
+
+    `chamadas` holds the calls the provider billed before failing: a response that arrived
+    but was unusable (incomplete, refused, not valid JSON, outside the schema). The core adds
+    them to the cost; they never feed a decision. Empty when nothing was billed.
+    """
+
+    def __init__(self, *args: object, chamadas: Sequence[MetricasChamada] = ()) -> None:
+        super().__init__(*args)
+        self.chamadas: tuple[MetricasChamada, ...] = tuple(chamadas)
 
 
 class TempoEsgotadoProvider(ErroProvider):
@@ -135,6 +145,14 @@ class RespostaVisual:
     dados: dict[str, Any]
     resposta_bruta: dict[str, Any]
     metricas: MetricasChamada
+    # Calls billed before this response, whose own response was unusable (the primary
+    # provider, before the fallback answered). Cost only, never the decision.
+    chamadas_anteriores: tuple[MetricasChamada, ...] = ()
+
+    @property
+    def chamadas(self) -> tuple[MetricasChamada, ...]:
+        """Every call billed to get this response, in order."""
+        return (*self.chamadas_anteriores, self.metricas)
 
 
 @dataclass(frozen=True)
@@ -157,7 +175,13 @@ class LeituraVisual:
 class Releitura:
     campo: CampoLido
     resposta_bruta: dict[str, Any]
-    metricas: MetricasChamada
+    metricas: MetricasChamada  # the call that read the field (its model enters the vote)
+    chamadas_anteriores: tuple[MetricasChamada, ...] = ()  # as in `RespostaVisual`
+
+    @property
+    def chamadas(self) -> tuple[MetricasChamada, ...]:
+        """Every call billed for this re-read, in order."""
+        return (*self.chamadas_anteriores, self.metricas)
 
 
 @runtime_checkable

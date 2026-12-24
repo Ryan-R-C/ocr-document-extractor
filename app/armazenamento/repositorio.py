@@ -10,7 +10,12 @@ from decimal import Decimal
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.armazenamento.modelos import CasoRevisao, ChamadaProvider, Processamento
+from app.armazenamento.modelos import (
+    TAMANHO_ERRO_CHAMADA,
+    CasoRevisao,
+    ChamadaProvider,
+    Processamento,
+)
 from app.providers.interfaces import MetricasChamada
 
 
@@ -51,7 +56,7 @@ class Repositorio:
                         custo_brl=Decimal(str(c.custo_brl)),
                         latencia_ms=Decimal(str(round(c.latencia_ms, 3))),
                         sucesso=int(c.sucesso),
-                        erro=c.erro,
+                        erro=c.erro[:TAMANHO_ERRO_CHAMADA] if c.erro else None,
                         criado_em=processamento.recebido_em,
                     )
                 )

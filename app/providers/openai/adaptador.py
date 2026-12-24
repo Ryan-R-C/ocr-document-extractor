@@ -12,6 +12,7 @@ import json
 import random
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import openai
@@ -51,6 +52,13 @@ class ImagemAcimaDoLimite(ImagemRecusadaLocalmente):
 
 class RespostaNaoUtilizavel(ErroProvider):
     """Resposta incompleta, recusada pelo modelo ou com JSON inválido."""
+
+
+def _nao_utilizavel(motivo: str, metricas: MetricasChamada) -> RespostaNaoUtilizavel:
+    """The response arrived, so the provider billed it even though it is unusable: the error
+    carries its metrics, marked as a call without a usable response."""
+    cobrada = replace(metricas, sucesso=False, erro=motivo)
+    return RespostaNaoUtilizavel(motivo, chamadas=(cobrada,))
 
 
 class LeitorVisualOpenAI:
@@ -180,22 +188,22 @@ class LeitorVisualOpenAI:
         status = bruta.get("status")
         if status not in (None, "completed"):
             motivo = (bruta.get("incomplete_details") or {}).get("reason", status)
-            raise RespostaNaoUtilizavel(f"resposta não concluída: {motivo}")
+            raise _nao_utilizavel(f"resposta não concluída: {motivo}", metricas)
         textos: list[str] = []
         for item in bruta.get("output") or []:
             if item.get("type") != "message":
                 continue
             for parte in item.get("content") or []:
                 if parte.get("type") == "refusal":
-                    raise RespostaNaoUtilizavel("o modelo recusou a tarefa")
+                    raise _nao_utilizavel("o modelo recusou a tarefa", metricas)
                 if parte.get("type") == "output_text":
                     textos.append(parte.get("text", ""))
         try:
             dados = json.loads("".join(textos))
         except json.JSONDecodeError:
-            raise RespostaNaoUtilizavel("JSON inválido na resposta") from None
+            raise _nao_utilizavel("JSON inválido na resposta", metricas) from None
         if not isinstance(dados, dict):
-            raise RespostaNaoUtilizavel("a resposta não é um objeto JSON")
+            raise _nao_utilizavel("a resposta não é um objeto JSON", metricas)
         return RespostaVisual(dados=dados, resposta_bruta=bruta, metricas=metricas)
 
     def _metricas(

@@ -26,6 +26,7 @@ from app.providers.interfaces import (
     TempoEsgotadoProvider,
 )
 from app.providers.openai import ImagemAcimaDoLimite, LeitorVisualOpenAI, ProviderMalConfigurado
+from app.providers.openai.adaptador import RespostaNaoUtilizavel
 from app.schemas.campos import schema_extracao, schema_leitura
 from tests.conftest import imagem_png, sha256
 
@@ -258,8 +259,54 @@ def test_timeout_vira_tempo_esgotado() -> None:
 )
 def test_resposta_nao_utilizavel_e_falha_do_provider(resposta) -> None:
     adaptador, _ = leitor(Servidor((200, resposta)))
-    with pytest.raises(ErroProvider):
+    with pytest.raises(ErroProvider) as erro:
         asyncio.run(adaptador.ler(pedido()))
+    # The response arrived, so the provider billed it: the error carries that cost.
+    (cobrada,) = erro.value.chamadas
+    assert cobrada.custo_brl == pytest.approx((3420 * 1 + 600 * 5) / 1e6 * 5.40)
+    assert cobrada.tentativas == 1 and cobrada.latencia_ms > 0
+
+
+@pytest.mark.parametrize(
+    ("bruta", "motivo"),
+    [
+        (resposta_gravada(status="incomplete", saida=900), "max_output_tokens"),
+        (resposta_gravada(recusa=True, entrada=3000, saida=40), "recusou"),
+        (resposta_gravada(texto="{nao e json", saida=700), "JSON"),
+        (resposta_gravada(texto="[1, 2]", entrada=2000, saida=20), "objeto"),
+    ],
+)
+def test_resposta_nao_utilizavel_leva_o_custo_cobrado(bruta, motivo) -> None:
+    """Incomplete, refused or not-JSON responses are unusable but billed: the error carries
+    the tokens and cost from `usage`, marked as a call without a usable response."""
+    adaptador, _ = leitor(Servidor())
+    with pytest.raises(RespostaNaoUtilizavel) as erro:
+        adaptador.interpretar_resposta(bruta, pedido(), latencia_ms=12.5, tentativas=2)
+    (cobrada,) = erro.value.chamadas
+    entrada, saida = bruta["usage"]["input_tokens"], bruta["usage"]["output_tokens"]
+    assert (cobrada.tokens_entrada, cobrada.tokens_saida) == (entrada, saida)
+    assert cobrada.custo_usd == pytest.approx((entrada * 1 + saida * 5) / 1e6)
+    assert cobrada.custo_brl == pytest.approx(cobrada.custo_usd * 5.40)
+    assert cobrada.custo_brl > 0
+    assert (cobrada.provider, cobrada.modelo, cobrada.etapa) == (
+        "openai",
+        "gpt-6.1-terra",
+        "extracao",
+    )
+    assert (cobrada.latencia_ms, cobrada.tentativas) == (12.5, 2)
+    assert cobrada.sucesso is False
+    assert cobrada.erro is not None and motivo in cobrada.erro
+
+
+def test_adaptador_nao_corta_o_motivo() -> None:
+    """The length of the stored reason is the storage's business, not the adapter's."""
+    bruta = resposta_gravada(status="incomplete")
+    bruta["incomplete_details"] = {"reason": "r" * 300}
+    adaptador, _ = leitor(Servidor())
+    with pytest.raises(RespostaNaoUtilizavel) as erro:
+        adaptador.interpretar_resposta(bruta, pedido())
+    (cobrada,) = erro.value.chamadas
+    assert cobrada.erro == "resposta não concluída: " + "r" * 300
 
 
 def test_imagem_acima_do_limite_e_recusada_antes_de_enviar() -> None:

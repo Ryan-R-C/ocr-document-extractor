@@ -240,6 +240,97 @@ def test_falha_de_auditoria_nao_bloqueia_resposta(
     assert proc.chave_cache is None  # sem pacote, não entra no cache
 
 
+def test_falha_do_provider_registra_o_custo_da_resposta_cobrada(
+    settings, repositorio, objetos, gravar, monkeypatch
+) -> None:
+    """The provider billed an incomplete response and the extraction fails (502): the cost
+    still reaches the processing record, its call rows and the audit package."""
+    from app.providers import fabrica
+    from tests.test_openai import Servidor, leitor, resposta_gravada
+
+    adaptador, _ = leitor(Servidor((200, resposta_gravada(status="incomplete", saida=900))))
+    config = settings.model_copy(update={"leitor_visual_provider": "openai"})
+    monkeypatch.setattr(fabrica, "_visual", lambda nome, s: adaptador)
+    cliente = montar_cliente(
+        config, ServicoExtracao(config, criar_esteira(config), repositorio, objetos)
+    )
+    conteudo = imagem_png(9)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    resposta = cliente.post(
+        "/v1/extracoes", json={"tipo_documento": "CPF", "imagem_base64": b64(conteudo)}
+    )
+    assert resposta.status_code == 502
+    assert resposta.json()["erro"] == "PROVIDER_INDISPONIVEL"
+
+    id_proc = resposta.json()["id_processamento"]
+    custo = (3420 * 1 + 900 * 5) / 1e6 * 5.40
+    proc = repositorio.obter(id_proc)
+    assert proc.status == "ERRO_PROVIDER"
+    assert float(proc.custo_brl) == pytest.approx(custo, abs=1e-6)
+    (visual,) = [c for c in _todos(repositorio, ChamadaProvider) if c.etapa == "leitura_visual"]
+    assert visual.processamento_id == id_proc
+    assert (visual.tokens_entrada, visual.tokens_saida) == (3420, 900)
+    assert float(visual.custo_brl) == pytest.approx(custo, abs=1e-6)
+    assert visual.sucesso == 0 and "max_output_tokens" in (visual.erro or "")
+    manifesto = json.loads(objetos.ler(f"{proc.prefixo_pacote}/auditoria.json"))
+    assert manifesto["custo_brl"] == pytest.approx(custo)
+    assert [c["etapa"] for c in manifesto["chamadas"] if not c["sucesso"]] == ["leitura_visual"]
+
+
+def test_resposta_fora_do_schema_fica_registrada_sem_resposta_utilizavel(
+    cliente, gravar, repositorio, monkeypatch
+) -> None:
+    """A billed response outside the schema: its call row has `sucesso=0` and a fixed reason."""
+    from app.providers.fake import FakeLeitorVisual
+    from app.providers.interfaces import MetricasChamada, RespostaVisual
+
+    async def quebrada(self, pedido):
+        cobrada = MetricasChamada(
+            "fake", "m", "leitura_visual", tokens_entrada=3420, custo_brl=0.02
+        )
+        return RespostaVisual({"documento": {"subtipo": "INVENTADO"}}, {}, cobrada)
+
+    monkeypatch.setattr(FakeLeitorVisual, "ler", quebrada)
+    conteudo = imagem_png(10)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    resposta = cliente.post(
+        "/v1/extracoes", json={"tipo_documento": "CPF", "imagem_base64": b64(conteudo)}
+    )
+    assert resposta.status_code == 502
+    (visual,) = [c for c in _todos(repositorio, ChamadaProvider) if c.etapa == "leitura_visual"]
+    assert visual.sucesso == 0 and visual.erro == "resposta fora do schema"
+    assert float(visual.custo_brl) == pytest.approx(0.02)
+
+
+def test_erro_da_chamada_e_cortado_no_tamanho_da_coluna(repositorio) -> None:
+    """Any adapter's reason fits: the cut happens where the row is written."""
+    from decimal import Decimal
+
+    from sqlalchemy import String
+
+    from app.armazenamento.modelos import TAMANHO_ERRO_CHAMADA
+    from app.providers.interfaces import MetricasChamada
+
+    agora = datetime.now(UTC)
+    processamento = Processamento(
+        id="id-erro-longo",
+        tipo_documento="CPF",
+        versao_pipeline="versao",
+        status="ERRO_PROVIDER",
+        http_status=502,
+        custo_brl=Decimal(0),
+        recebido_em=agora,
+    )
+    longa = MetricasChamada("x", "m", "leitura_visual", sucesso=False, erro="r" * 300)
+    curta = MetricasChamada("x", "m", "leitura_texto", sucesso=False, erro="curta")
+    repositorio.registrar(processamento, [longa, curta])
+    erros = {c.etapa: c.erro for c in _todos(repositorio, ChamadaProvider)}
+    assert erros == {"leitura_visual": "r" * TAMANHO_ERRO_CHAMADA, "leitura_texto": "curta"}
+    tipo = ChamadaProvider.__table__.c.erro.type
+    assert isinstance(tipo, String)
+    assert tipo.length == TAMANHO_ERRO_CHAMADA
+
+
 def test_prefixos() -> None:
     assert retencao.prefixo_artefatos(timedelta(hours=8)) == "ttl-8h"
     assert retencao.prefixo_artefatos(timedelta(hours=16)) == "ttl-16h"

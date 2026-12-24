@@ -113,6 +113,18 @@ taxa_releitura = 0.6
 folga_tokens = 0.25
 ```
 
+**Billed calls without a usable response.** A call the provider billed whose response was
+unusable (incomplete, refused, invalid JSON or outside the schema) counts like any other: in
+the document's `custo_brl`, in the budget guard (`orcamento_brl`), in the per-stage stats
+(`metricas.tokens`, where `sem_resposta_utilizavel` says how many) and therefore in the
+estimate base (`--base`). `escalada.documentos_com_releitura` and its rate come from
+`custo_releitura_brl > 0`, so they mean "documents with a billed re-read", whether or not the
+re-read gave a usable answer; such a document can also count under "Releituras não
+executadas". A `relatorio.json` written before this change undercounts cost and is not
+directly comparable on cost with later ones. That includes runs passed to `portao
+--baseline` and `comparar`, and the preliminary Gate 2+3 report
+(`docs/relatorios/portao-2-3-preliminar.md`).
+
 Modelos em branco para preencher (um CSV por subtipo, `;` e UTF-8, abrem no Excel) e as
 instruções de preenchimento estão em `docs/modelo-gabarito/`; o `importar-csv` lê a pasta
 inteira. Um exemplo completo, com dados fictícios, está em `docs/exemplos/exemplo-gabarito/` (CSV de

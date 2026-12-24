@@ -73,6 +73,8 @@ class RegistroChamada:
     imagem_estimada: int
     custo_brl: float
     latencia_ms: float
+    # False: billed, but the response was unusable (incomplete, refused, invalid JSON).
+    sucesso: bool = True
 
 
 @dataclass(frozen=True)
@@ -246,6 +248,7 @@ def registrar(registros: Registros, item: ItemGabarito, resultado: ResultadoPipe
                     imagem_estimada=c.tokens_imagem_estimados,
                     custo_brl=c.custo_brl,
                     latencia_ms=c.latencia_ms,
+                    sucesso=c.sucesso,
                 )
                 for c in rastro.chamadas
                 if c.tokens_entrada or c.tokens_saida
@@ -503,7 +506,11 @@ def _media(valores: Sequence[float]) -> float | None:
 
 
 def _tokens(docs: Sequence[RegistroDocumento]) -> dict[str, Any]:
-    """Tokens medidos por etapa, comparados à estimativa do plano."""
+    """Tokens medidos por etapa, comparados à estimativa do plano.
+
+    Every billed call of the stage counts, including those whose response was unusable
+    (`sem_resposta_utilizavel` says how many): they are what the stage costs, and the
+    estimate reads these averages and the re-read count as cost."""
     por_etapa: dict[str, list[RegistroChamada]] = defaultdict(list)
     for d in docs:
         for c in d.chamadas:
@@ -511,6 +518,7 @@ def _tokens(docs: Sequence[RegistroDocumento]) -> dict[str, Any]:
     return {
         etapa: {
             "chamadas": len(cs),
+            "sem_resposta_utilizavel": sum(1 for c in cs if not c.sucesso),
             "modelos": sorted({c.modelo for c in cs}),
             "entrada_media": _media([c.entrada for c in cs]),
             "entrada_p95": percentil([c.entrada for c in cs], 95),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import uuid
+from dataclasses import replace
 
 import pytest
 from PIL import Image
@@ -641,3 +642,289 @@ async def test_documento_girado_relido_pelo_ocr_de_pe(settings, gravar) -> None:
     rastro = resultado.rastro
     assert rastro.leitura_texto_antes_de_girar is not None
     assert [c.etapa for c in rastro.chamadas].count("leitura_texto") == 2
+
+
+# --- Cost of billed calls whose response was unusable -----------------------------------------
+
+CLASSIFICACAO_CPF = {
+    "tipo_documento_detectado": "CPF",
+    "uf": "SP",
+    "lado": "FRENTE",
+    "qualidade_captura": "FOTO",
+    "rotacao": "0",
+    "modelo_documento": "cartao",
+    "subtipo": "CPF_CARTAO",
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("desenho", "classificacao_ok", "etapa_falha"),
+    [
+        ("unico", False, "leitura_visual"),
+        ("duas_etapas", False, "classificacao"),
+        ("duas_etapas", True, "extracao"),
+    ],
+)
+async def test_leitura_visual_nao_utilizavel_conta_o_custo_cobrado(
+    settings, gravar, monkeypatch, desenho, classificacao_ok, etapa_falha
+) -> None:
+    """The provider answers with an incomplete response (billed): the document still fails
+    with PROVIDER_INDISPONIVEL, but the trace keeps the billed call and its cost."""
+    from app.core.pipeline import Esteira
+    from app.providers import fabrica
+    from tests.test_openai import Servidor, leitor, resposta_gravada
+
+    respostas = [(200, resposta_gravada(status="incomplete", saida=900))]
+    if classificacao_ok:
+        respostas.insert(0, (200, resposta_gravada(CLASSIFICACAO_CPF, entrada=1500, saida=60)))
+    adaptador, _ = leitor(Servidor(*respostas))
+
+    class VisualLento:
+        """The OCR, read in parallel, finishes before the visual read fails."""
+
+        nome = adaptador.nome
+
+        async def ler(self, pedido):
+            await asyncio.sleep(0.05)
+            return await adaptador.ler(pedido)
+
+    config = settings.model_copy(
+        update={"leitor_visual_provider": "openai", "leitor_visual_desenho": desenho}
+    )
+    monkeypatch.setattr(fabrica, "_visual", lambda nome, s: VisualLento())
+    conteudo = imagem_png(160)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    resultado = await Esteira(config, fabrica.criar_dependencias(config)).processar(
+        "id", _req(conteudo)
+    )
+
+    assert resultado.falha is not None
+    assert resultado.falha.codigo.value == "PROVIDER_INDISPONIVEL"
+    rastro = resultado.rastro
+    (cobrada,) = [c for c in rastro.chamadas if c.etapa == etapa_falha]
+    assert cobrada.sucesso is False and cobrada.tokens_saida == 900
+    assert cobrada.custo_brl > 0
+    assert rastro.custo_brl == pytest.approx(sum(c.custo_brl for c in rastro.chamadas))
+    assert rastro.custo_brl >= cobrada.custo_brl
+    if classificacao_ok:
+        assert rastro.chamadas[0].etapa == "classificacao"
+    # Where the OCR ran in parallel, its finished call is in the trace too.
+    etapas = [c.etapa for c in rastro.chamadas]
+    assert etapas.count("leitura_texto") == (0 if etapa_falha == "classificacao" else 1)
+
+
+@pytest.mark.anyio
+async def test_leitura_visual_concluida_conta_mesmo_se_o_ocr_falhar(
+    settings, gravar, monkeypatch
+) -> None:
+    """The visual read finished (billed) and then the OCR failed: the document fails, the
+    visual call stays in the trace."""
+    from app.providers.fake import FakeLeitorTexto
+
+    ler_texto = FakeLeitorTexto.ler
+
+    async def texto_depois(self, imagem):
+        await asyncio.sleep(0.05)  # the visual read finishes first
+        return await ler_texto(self, imagem)
+
+    monkeypatch.setattr(FakeLeitorTexto, "ler", texto_depois)
+    conteudo = imagem_png(161)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico(), falhas={"leitura_texto": "indisponivel"}))
+    resultado = await criar_esteira(settings).processar("id", _req(conteudo))
+
+    assert resultado.falha is not None
+    assert resultado.falha.codigo.value == "PROVIDER_INDISPONIVEL"
+    assert [c.etapa for c in resultado.rastro.chamadas] == ["leitura_visual"]
+    assert resultado.rastro.custo_brl == pytest.approx((3420 * 1 + 600 * 5) / 1e6 * 5.40)
+
+
+def _item_cpf():
+    """Ground-truth item with no field values: enough to register a document's calls."""
+    from app.api.contrato import Lado
+    from avaliacao.gabarito import ItemGabarito
+
+    return ItemGabarito(
+        arquivo="sintetico.png",
+        sha256="0" * 64,
+        tipo_documento=TipoDocumento.CPF,
+        subtipo=Subtipo.CPF_CARTAO,
+        uf=UF.SP,
+        lado=Lado.FRENTE,
+        qualidade="foto",
+        campos={},
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("desenho", "etapa_quebrada"),
+    [("unico", "leitura_visual"), ("duas_etapas", "classificacao"), ("duas_etapas", "extracao")],
+)
+async def test_leitura_visual_fora_do_schema_conta_o_custo(
+    settings, gravar, monkeypatch, desenho, etapa_quebrada
+) -> None:
+    """A response that arrived but is outside the schema was billed: it stays in the trace,
+    marked as a call without a usable response (a fixed reason, never the model's text)."""
+    from app.providers.fake import FakeLeitorVisual
+    from app.providers.interfaces import RespostaVisual
+    from avaliacao import metricas
+
+    original = FakeLeitorVisual.ler
+
+    async def quebrada(self, pedido):
+        if pedido.etapa.value != etapa_quebrada:
+            return await original(self, pedido)
+        dados = {"campos": "INVENTADO", "documento": {"subtipo": "INVENTADO"}}
+        cobrada = MetricasChamada("fake", "m", etapa_quebrada, tokens_entrada=3420, custo_brl=0.02)
+        return RespostaVisual(dados, {}, cobrada)
+
+    monkeypatch.setattr(FakeLeitorVisual, "ler", quebrada)
+    conteudo = imagem_png(162)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    config = settings.model_copy(update={"leitor_visual_desenho": desenho})
+    resultado = await criar_esteira(config).processar("id", _req(conteudo))
+
+    assert resultado.falha is not None
+    assert resultado.falha.codigo.value == "PROVIDER_INDISPONIVEL"
+    (cobrada,) = [c for c in resultado.rastro.chamadas if c.etapa == etapa_quebrada]
+    assert cobrada.custo_brl == pytest.approx(0.02)
+    assert cobrada.sucesso is False and cobrada.erro == "resposta fora do schema"
+    assert all(c.sucesso for c in resultado.rastro.chamadas if c is not cobrada)
+    registros = metricas.Registros()
+    metricas.registrar(registros, _item_cpf(), resultado)
+    etapa = metricas._tokens(registros.documentos)[etapa_quebrada]
+    assert etapa["chamadas"] == 1 and etapa["sem_resposta_utilizavel"] == 1
+
+
+def _releitura_sempre(bruta, monkeypatch) -> None:
+    """The fake answers the main read from the recording; the re-read gets `bruta` read by
+    the real OpenAI adapter (None: a provider failure with no response, so nothing billed)."""
+    from app.providers.fake import FakeLeitorVisual
+    from app.providers.interfaces import ErroProvider, EtapaVisual
+    from tests.test_openai import Servidor, leitor
+
+    adaptador, _ = leitor(Servidor())
+    original = FakeLeitorVisual.ler
+
+    async def ler(self, pedido):
+        if pedido.etapa is not EtapaVisual.RELEITURA:
+            return await original(self, pedido)
+        if bruta is None:
+            raise ErroProvider("sem resposta")
+        return adaptador.interpretar_resposta(bruta, pedido)
+
+    monkeypatch.setattr(FakeLeitorVisual, "ler", ler)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("desenho", ["unico", "duas_etapas"])
+async def test_releitura_nao_utilizavel_conta_o_custo_sem_mudar_a_decisao(
+    settings, gravar, monkeypatch, desenho
+) -> None:
+    """The re-read answers with a billed but unusable response: the field goes to review
+    exactly as with an unbilled failure, and the re-read cost enters the trace."""
+    from tests.test_openai import resposta_gravada
+
+    certo = cpf_sintetico(3)
+    errado = certo[:-1] + str((int(certo[-1]) + 1) % 10)  # OCR anchors only partially
+    gravacao = gravacao_cpf(certo)
+    assert gravacao.leitura_visual is not None
+    gravacao.leitura_visual.campos["cpf"].texto_literal = errado
+    conteudo = imagem_png(163)
+    gravar(conteudo, gravacao)
+    config = settings.model_copy(update={"leitor_visual_desenho": desenho})
+
+    _releitura_sempre(None, monkeypatch)
+    sem_custo = await criar_esteira(config).processar("id", _req(conteudo))
+    _releitura_sempre(resposta_gravada(status="incomplete", entrada=500, saida=300), monkeypatch)
+    com_custo = await criar_esteira(config).processar("id", _req(conteudo))
+
+    for resultado in (sem_custo, com_custo):
+        rel = resultado.rastro.releituras["cpf"]
+        assert not rel.executada and rel.releitura is None
+        assert rel.motivo_nao_executada is not None
+        assert rel.motivo_nao_executada.startswith("erro_provider:")
+    # Same decision, field by field.
+    assert sem_custo.resposta is not None and com_custo.resposta is not None
+    assert com_custo.resposta.status is StatusDocumento.REVISAO
+    assert com_custo.resposta == sem_custo.resposta
+    assert com_custo.rastro.preparados == sem_custo.rastro.preparados
+    # Only the cost differs: the re-read was billed at the escalation model's price.
+    assert "releitura" not in {c.etapa for c in sem_custo.rastro.chamadas}
+    (cobrada,) = [c for c in com_custo.rastro.chamadas if c.etapa == "releitura"]
+    assert cobrada.modelo == config.leitor_visual_modelo_escalada
+    assert cobrada.sucesso is False
+    assert cobrada.custo_usd == pytest.approx((500 * 2 + 300 * 10) / 1e6)
+    assert com_custo.rastro.releituras["cpf"].chamadas == (cobrada,)
+    assert com_custo.rastro.custo_brl == pytest.approx(
+        sem_custo.rastro.custo_brl + cobrada.custo_brl
+    )
+
+
+@pytest.mark.anyio
+async def test_releitura_fora_do_schema_conta_o_custo(settings, gravar, monkeypatch) -> None:
+    """A re-read that arrived outside the schema was billed: the field stays without a
+    re-read (review) and the cost enters the trace."""
+    from app.providers.fake import FakeLeitorVisual
+    from app.providers.interfaces import EtapaVisual, RespostaVisual
+
+    certo = cpf_sintetico(5)
+    errado = certo[:-1] + str((int(certo[-1]) + 1) % 10)
+    gravacao = gravacao_cpf(certo)
+    assert gravacao.leitura_visual is not None
+    gravacao.leitura_visual.campos["cpf"].texto_literal = errado
+    conteudo = imagem_png(164)
+    gravar(conteudo, gravacao)
+    original = FakeLeitorVisual.ler
+    cobrada = MetricasChamada(
+        "fake", "gpt-6.1-sol", "releitura", tokens_entrada=500, custo_brl=0.01
+    )
+
+    async def ler(self, pedido):
+        if pedido.etapa is not EtapaVisual.RELEITURA:
+            return await original(self, pedido)
+        return RespostaVisual({"status": "INVENTADO"}, {}, cobrada)
+
+    monkeypatch.setattr(FakeLeitorVisual, "ler", ler)
+    resultado = await criar_esteira(settings).processar("id", _req(conteudo))
+    rel = resultado.rastro.releituras["cpf"]
+    assert not rel.executada
+    assert resultado.resposta is not None
+    assert resultado.resposta.status is StatusDocumento.REVISAO
+    (registrada,) = [c for c in resultado.rastro.chamadas if c.etapa == "releitura"]
+    assert registrada == replace(cobrada, sucesso=False, erro="resposta fora do schema")
+
+
+@pytest.mark.anyio
+async def test_fallback_depois_de_resposta_cobrada_conta_as_duas_chamadas(
+    settings, gravar, monkeypatch
+) -> None:
+    """The primary provider billed an incomplete response and the fallback answered: the
+    document follows the fallback's read, and both calls are in the trace."""
+    from app.core.pipeline import Esteira
+    from app.providers import fabrica
+    from app.providers.fake import FakeLeitorVisual
+    from tests.test_openai import Servidor, leitor, resposta_gravada
+
+    adaptador, _ = leitor(Servidor((200, resposta_gravada(status="incomplete", saida=900))))
+    config = settings.model_copy(
+        update={"leitor_visual_provider": "openai", "provider_fallback": "fake"}
+    )
+    monkeypatch.setattr(
+        fabrica,
+        "_visual",
+        lambda nome, s: adaptador if nome == "openai" else FakeLeitorVisual(s),
+    )
+    conteudo = imagem_png(165)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    resultado = await Esteira(config, fabrica.criar_dependencias(config)).processar(
+        "id", _req(conteudo)
+    )
+
+    assert resultado.resposta is not None
+    assert resultado.resposta.status is StatusDocumento.APROVADO
+    visuais = [c for c in resultado.rastro.chamadas if c.etapa == "leitura_visual"]
+    assert [(c.provider, c.sucesso) for c in visuais] == [("openai", False), ("fake", True)]
+    assert resultado.rastro.custo_brl == pytest.approx(sum(c.custo_brl for c in visuais))
+    assert "+fake:gpt-6.1-terra+" in resultado.resposta.versao_pipeline

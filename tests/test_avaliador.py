@@ -507,3 +507,39 @@ def test_campo_apagado_com_caixas_do_ocr(gabarito: Path, tmp_path: Path) -> None
     )
     assert not sem.itens and sem.pulados_sem_caixa > 0
     assert com.itens and com.pulados_sem_caixa < sem.pulados_sem_caixa
+
+
+def test_custo_e_tokens_contam_a_chamada_cobrada_de_documento_que_falhou() -> None:
+    """A document that failed after a billed, unusable response keeps that cost, and the
+    call counts in its stage, marked as without a usable response."""
+    from datetime import UTC, datetime
+
+    from app.api.contrato import Lado, MotivoErro, TipoDocumento
+    from app.core.erros import FalhaProviderIndisponivel
+    from app.core.pipeline import Rastro, ResultadoPipeline
+    from app.providers.interfaces import MetricasChamada
+
+    item = ItemGabarito(
+        arquivo="sintetico.png",
+        sha256="0" * 64,
+        tipo_documento=TipoDocumento.CPF,
+        subtipo=Subtipo.CPF_CARTAO,
+        uf=UF.SP,
+        lado=Lado.FRENTE,
+        qualidade="foto",
+        campos={},
+    )
+    rastro = Rastro("id", TipoDocumento.CPF, None, datetime.now(UTC), "versao")
+    cobrada = MetricasChamada(
+        "openai", "gpt-6.1-terra", "leitura_visual", 3420, 900, 0.008, 0.043, sucesso=False
+    )
+    rastro.chamadas.append(cobrada)
+    falha = FalhaProviderIndisponivel.de(MotivoErro.PROVIDER_INDISPONIVEL)
+    registros = metricas.Registros()
+    metricas.registrar(registros, item, ResultadoPipeline(rastro=rastro, falha=falha))
+
+    (doc,) = registros.documentos
+    assert doc.desfecho == "ERRO_PROVIDER" and doc.custo_brl == pytest.approx(0.043)
+    etapa = metricas._tokens(registros.documentos)["leitura_visual"]
+    assert etapa["chamadas"] == 1 and etapa["sem_resposta_utilizavel"] == 1
+    assert etapa["saida_media"] == 900

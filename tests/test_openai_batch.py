@@ -21,9 +21,15 @@ from tests.test_openai import DADOS, pedido, resposta_gravada
 class ApiBatch:
     """Simula /files, /batches e o conteúdo do arquivo de saída."""
 
-    def __init__(self, status_lote: str = "completed", falhar: set[int] | None = None) -> None:
+    def __init__(
+        self,
+        status_lote: str = "completed",
+        falhar: set[int] | None = None,
+        corpo: dict[str, Any] | None = None,
+    ) -> None:
         self.status_lote = status_lote
         self.falhar = falhar or set()
+        self.corpo = corpo  # body of every completed response line (default: a usable one)
         self.linhas_enviadas: list[dict[str, Any]] = []
         self.lotes_criados = 0
         self.consultas = 0
@@ -59,7 +65,7 @@ class ApiBatch:
                 if i in self.falhar:
                     resposta = {"status_code": 500, "body": {"error": {"message": "x"}}}
                 else:
-                    resposta = {"status_code": 200, "body": resposta_gravada()}
+                    resposta = {"status_code": 200, "body": self.corpo or resposta_gravada()}
                 linhas.append(
                     json.dumps(
                         {
@@ -186,6 +192,17 @@ def test_linha_com_erro_falha_so_aquela_esteira_e_e_reenviada_depois(tmp_path: P
 
     asyncio.run(de_novo())
     assert len(outra.linhas_enviadas) == 1  # só a que falhou volta para o lote
+
+
+def test_resposta_nao_utilizavel_do_lote_leva_o_custo_cobrado(tmp_path: Path) -> None:
+    """A Batch line that completed with an unusable body was billed (at the Batch price):
+    the error carries that cost, as in the standard mode."""
+    api = ApiBatch(corpo=resposta_gravada(status="incomplete", saida=900))
+    with pytest.raises(ErroProvider) as erro:
+        asyncio.run(coletor(api, tmp_path).ler(_pedidos(1)[0]))
+    (cobrada,) = erro.value.chamadas
+    assert cobrada.modo is ModoChamada.BATCH and cobrada.sucesso is False
+    assert cobrada.custo_usd == pytest.approx((3420 * 1 + 900 * 5) / 1e6 * 0.5)
 
 
 def test_lote_expirado_falha_e_libera_reenvio(tmp_path: Path) -> None:
