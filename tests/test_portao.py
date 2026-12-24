@@ -157,6 +157,187 @@ def test_aviso_de_particao_trocada(rodadas: dict[str, dict[str, Any]]) -> None:
     assert "passado como ajuste é da partição `holdout`" in texto
 
 
+def _linha_veredito(texto: str) -> str:
+    return next(x for x in texto.splitlines() if x.startswith("**Veredito do portão (holdout):"))
+
+
+def _interrompida(
+    relatorio: dict[str, Any],
+    processados: int,
+    previstos: int,
+    *,
+    recusadas: int = 2,
+    interrompida: bool = True,
+) -> dict[str, Any]:
+    """Run with the budget block the executor writes; by default, cut short by the cap."""
+    r = copy.deepcopy(relatorio)
+    r["execucao"]["orcamento"] = {
+        "limite_brl": 1.0,
+        "estimativa_alta_brl": 0.9,
+        "estimativa_central_brl": 0.6,
+        "custo_medido_brl": 1.2 if interrompida else 0.8,
+        "chamadas_medidas": 7,
+        "chamadas_recusadas": recusadas,
+        "interrompida": interrompida,
+        "documentos_processados": processados,
+        "documentos_previstos": previstos,
+    }
+    return r
+
+
+def test_holdout_interrompido_por_orcamento_invalida_o_veredito(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    holdout = _interrompida(rodadas["holdout"], processados=3, previstos=5)
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    linha = _linha_veredito(texto)
+    assert "Inválido" in linha and "orçamento" in linha and "3 de 5" in linha
+    assert len(avisos) == 1
+    assert "orçamento" in avisos[0] and "3 de 5" in avisos[0] and "holdout" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+@pytest.mark.parametrize(
+    ("recusadas", "interrompida"),
+    [
+        (0, True),  # in-flight calls pushed spend over the cap after the last document
+        (0, False),  # budget configured, never reached
+    ],
+)
+def test_rodada_completa_com_orcamento_nao_invalida(
+    rodadas: dict[str, dict[str, Any]], recusadas: int, interrompida: bool
+) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    holdout = _interrompida(
+        rodadas["holdout"],
+        processados=5,
+        previstos=5,
+        recusadas=recusadas,
+        interrompida=interrompida,
+    )
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert "Inválido" not in _linha_veredito(texto)
+    assert avisos == []
+
+
+def test_rodada_completa_com_chamada_recusada_invalida(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    holdout = _interrompida(rodadas["holdout"], processados=5, previstos=5, recusadas=1)
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert "Inválido" in _linha_veredito(texto) and "5 de 5" in _linha_veredito(texto)
+    assert len(avisos) == 1
+
+
+def test_interrupcao_sem_contagens_continua_invalida(rodadas: dict[str, dict[str, Any]]) -> None:
+    holdout = _interrompida(rodadas["holdout"], processados=5, previstos=5, recusadas=0)
+    del holdout["execucao"]["orcamento"]["documentos_processados"]
+    del holdout["execucao"]["orcamento"]["documentos_previstos"]
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    linha = _linha_veredito(texto)
+    assert "Inválido" in linha and "— de — documentos processados" in linha
+    assert len(avisos) == 1
+
+
+def test_ajuste_interrompido_por_orcamento_so_avisa(rodadas: dict[str, dict[str, Any]]) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    ajuste = _interrompida(rodadas["ajuste"], processados=4, previstos=9)
+
+    texto, avisos = portao.gerar(ajuste, rodadas["holdout"], [rodadas["baseline"]])
+
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert len(avisos) == 1
+    assert "orçamento" in avisos[0] and "4 de 9" in avisos[0] and "ajuste" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+def test_holdout_da_particao_de_ajuste_invalida_o_veredito(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["execucao"]["particao"] = "ajuste"
+
+    texto, _ = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    linha = _linha_veredito(texto)
+    assert "Inválido" in linha and "partição `ajuste`" in linha
+    assert "versao_pipeline" not in linha
+
+
+def test_aviso_sem_teste_do_campo_apagado(rodadas: dict[str, dict[str, Any]]) -> None:
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["execucao"]["variantes"] = 0
+    holdout["execucao"]["campo_apagado_pulados_sem_caixa"] = 6
+    # Some fields skipped but variants generated: the test ran, so no warning.
+    ajuste = copy.deepcopy(rodadas["ajuste"])
+    assert ajuste["execucao"]["variantes"] > 0
+    ajuste["execucao"]["campo_apagado_pulados_sem_caixa"] = 2
+
+    texto, avisos = portao.gerar(ajuste, holdout, [rodadas["baseline"]])
+
+    assert len(avisos) == 1
+    assert "campo apagado" in avisos[0] and "holdout" in avisos[0] and "6 campo(s)" in avisos[0]
+    # Both causes: no box in the ground truth, and none found by the OCR when it is on.
+    assert "usar_ocr_sem_caixa" in avisos[0] and "o OCR" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+@pytest.mark.parametrize(
+    ("pulados_formato", "detalhe"),
+    [
+        (0, "nenhum campo pulado"),  # e.g. `ativo = false` in `[campo_apagado]`
+        (3, "3 documento(s) em PDF"),
+    ],
+)
+def test_aviso_sem_variantes_do_campo_apagado(
+    rodadas: dict[str, dict[str, Any]], pulados_formato: int, detalhe: str
+) -> None:
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["execucao"]["variantes"] = 0
+    holdout["execucao"]["campo_apagado_pulados_sem_caixa"] = 0
+    holdout["execucao"]["campo_apagado_pulados_formato"] = pulados_formato
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert len(avisos) == 1
+    assert "campo apagado" in avisos[0] and "holdout" in avisos[0] and detalhe in avisos[0]
+    # The box detail only appears when fields were skipped for lack of a box.
+    assert "campo(s) pulado(s)" not in avisos[0] and "usar_ocr_sem_caixa" not in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+@pytest.mark.parametrize(
+    ("bloco", "esperado"),
+    [
+        ("geral", "2 documento(s) e 0 variante(s)"),
+        ("campo_apagado", "0 documento(s) e 2 variante(s)"),
+    ],
+)
+def test_aviso_de_erro_de_provider_sem_mudar_o_veredito(
+    rodadas: dict[str, dict[str, Any]], bloco: str, esperado: str
+) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    holdout = copy.deepcopy(rodadas["holdout"])
+    holdout["metricas"][bloco]["desfechos"]["ERRO_PROVIDER"] = 2
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert "Inválido" not in _linha_veredito(texto)
+    assert len(avisos) == 1
+    assert "erro de provider" in avisos[0] and esperado in avisos[0] and "holdout" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
 def test_casos_com_proposta_a_escrever(rodadas: dict[str, dict[str, Any]]) -> None:
     texto, _ = portao.gerar(_caso(rodadas["ajuste"]))
 

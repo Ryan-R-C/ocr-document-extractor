@@ -70,18 +70,21 @@ class Rodada:
 
 @dataclass
 class Documento:
-    """Acumula as linhas e os avisos de chave ausente."""
+    """Collects the lines and the warnings (missing key, incomplete run)."""
 
     linhas: list[str] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
 
+    def avisar(self, aviso: str) -> None:
+        """Warning both in the document and on stderr."""
+        self.avisos.append(aviso)
+        self.linhas += ["", f"> **Aviso:** {aviso}"]
+
     def omitir(self, secao: str, rodada: Rodada, chave: str) -> None:
-        aviso = (
+        self.avisar(
             f'Seção "{secao}" omitida para {rodada.rotulo}: o relatorio.json não tem '
             f"`{chave}` (gerado por um avaliador anterior). Rode o avaliador de novo."
         )
-        self.avisos.append(aviso)
-        self.linhas += ["", f"> **Aviso:** {aviso}"]
 
 
 def _tem(d: dict[str, Any], *caminho: str) -> bool:
@@ -154,6 +157,91 @@ def _cabecalho(
                 f"> **Stubs ativos em {r.rotulo}:** {', '.join(stubs)}. A rodada mede a "
                 "esteira, não a qualidade final.",
             ]
+    _avisos_de_cobertura(doc, [ajuste, *([holdout] if holdout else [])])
+
+
+def _interrupcao(r: Rodada) -> str | None:
+    """`P de N documentos processados` when the budget cap cut the run short.
+
+    `interrompida` only means spend passed the cap, which in-flight calls can do after the
+    last document. The run counts as cut short unless the counts show every document
+    processed and no call was refused; with the counts missing, it stays cut short.
+    """
+    orcamento = r.execucao.get("orcamento")
+    if not isinstance(orcamento, dict) or not orcamento.get("interrompida"):
+        return None
+    processados = orcamento.get("documentos_processados")
+    previstos = orcamento.get("documentos_previstos")
+    if (
+        isinstance(processados, int)
+        and isinstance(previstos, int)
+        and processados >= previstos
+        and not orcamento.get("chamadas_recusadas")
+    ):
+        return None
+    return (
+        f"{'—' if processados is None else processados} de "
+        f"{'—' if previstos is None else previstos} documentos processados"
+    )
+
+
+def _aviso_sem_variantes(r: Rodada) -> str:
+    """Erased-field test with no variants, with the skip counters that explain it."""
+    sem_caixa = int(r.execucao.get("campo_apagado_pulados_sem_caixa") or 0)
+    formato = int(r.execucao.get("campo_apagado_pulados_formato") or 0)
+    aviso = (
+        f"O teste do campo apagado não rodou em {r.rotulo}: 0 variantes geradas, então a "
+        "meta de alucinação em críticos aprovados fica sem esse teste."
+    )
+    if sem_caixa:
+        # The executor counts both: no box in the ground truth, and, when
+        # usar_ocr_sem_caixa is on, no value found by the OCR either.
+        aviso += (
+            f" {sem_caixa} campo(s) pulado(s) sem caixa: o gabarito não traz a caixa do "
+            "valor e, com `usar_ocr_sem_caixa = true` na seção `[campo_apagado]`, o OCR "
+            "também não achou o valor na imagem. Para rodar o teste, ponha caixas no "
+            "gabarito ou, se a opção estiver desligada, ligue `usar_ocr_sem_caixa`."
+        )
+    if formato:
+        aviso += f" {formato} documento(s) em PDF pulado(s): o teste só apaga campos em imagem."
+    if not sem_caixa and not formato:
+        aviso += (
+            " A rodada não registra nenhum campo pulado: confira `ativo` na seção "
+            "`[campo_apagado]` da rodada."
+        )
+    return aviso
+
+
+def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
+    """Warns about what left documents or tests out of the run's metrics.
+
+    Warnings only: the rule that makes the verdict invalid lives in `_invalidez_holdout`.
+    """
+    for r in rodadas:
+        interrupcao = _interrupcao(r)
+        if interrupcao is not None:
+            efeito = (
+                "o veredito do portão é inválido"
+                if r.papel == "holdout"
+                else "as métricas cobrem só esse subconjunto parcial, que depende da ordem "
+                "de processamento"
+            )
+            doc.avisar(
+                f"Rodada {r.rotulo} interrompida por orçamento: {interrupcao} (originais e "
+                f"variantes do campo apagado); {efeito}."
+            )
+        if r.execucao.get("variantes") == 0:
+            doc.avisar(_aviso_sem_variantes(r))
+        erros_docs = int(r.metricas.get("geral", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0)
+        erros_var = int(
+            r.metricas.get("campo_apagado", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0
+        )
+        if erros_docs or erros_var:
+            doc.avisar(
+                f"{erros_docs} documento(s) e {erros_var} variante(s) do campo apagado de "
+                f"{r.rotulo} terminaram com erro de provider e ficaram fora do veredito: não "
+                "contam como erro escapado nem como alucinação."
+            )
 
 
 # ---------------------------------------------------------------- 2. Veredito
@@ -166,6 +254,24 @@ def _versoes_divergem(ajuste: Rodada, holdout: Rodada | None) -> bool:
     return holdout is not None and ajuste.execucao.get("versao_pipeline") != holdout.execucao.get(
         "versao_pipeline"
     )
+
+
+def _invalidez_holdout(ajuste: Rodada, holdout: Rodada) -> list[str]:
+    """Reasons the holdout verdict is invalid, as ready-made sentences."""
+    motivos = []
+    if _versoes_divergem(ajuste, holdout):
+        motivos.append("Inválido enquanto o `versao_pipeline` do holdout diferir do ajuste.")
+    if holdout.particao != "holdout":
+        motivos.append(
+            f"Inválido: o relatório passado como holdout é da partição `{holdout.particao}`."
+        )
+    interrupcao = _interrupcao(holdout)
+    if interrupcao is not None:
+        motivos.append(
+            f"Inválido: rodada interrompida por orçamento, {interrupcao}; as métricas "
+            "cobrem só esse subconjunto parcial."
+        )
+    return motivos
 
 
 def _veredito_estatistico(conf: dict[str, Any]) -> str:
@@ -223,11 +329,7 @@ def _veredito(doc: Documento, ajuste: Rodada, holdout: Rodada | None) -> None:
         return
     veredito = _veredito_estatistico(conf)
     if holdout is not None:
-        invalido = (
-            " Inválido enquanto o `versao_pipeline` do holdout diferir do ajuste."
-            if _versoes_divergem(ajuste, holdout)
-            else ""
-        )
+        invalido = "".join(f" {m}" for m in _invalidez_holdout(ajuste, holdout))
         doc.linhas += ["", f"**Veredito do portão (holdout): {veredito}.**{invalido}"]
     else:
         doc.linhas += [
