@@ -52,10 +52,22 @@ def _escrever_csv(
             )
 
 
-def _importar(csv_: Path, imagens: Path, saida: Path) -> int:
+def _importar(csv_: Path, imagens: Path, saida: Path, *extra: str) -> int:
     return main_gabarito(
-        ["importar-csv", "--csv", str(csv_), "--imagens", str(imagens), "--saida", str(saida)]
-    )
+        ["importar-csv", "--csv", str(csv_), "--imagens", str(imagens), "--saida", str(saida),
+         *extra]
+    )  # fmt: skip
+
+
+def _gabarito_particionado(tmp_path: Path, quantidade: int) -> tuple[Path, list[ItemGabarito]]:
+    """Synthetic images, one CSV (`gabarito.csv`) imported and partitioned."""
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=quantidade)
+    manifesto = dir_gabarito / "importado.jsonl"
+    _escrever_csv(tmp_path / "gabarito.csv", todos)
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0
+    assert main_gabarito(["particionar", "--manifesto", str(manifesto)]) == 0
+    return manifesto, todos
 
 
 def test_reimportar_mantem_particoes_e_casos_de_revisao(
@@ -111,16 +123,18 @@ def test_reimportar_mantem_particoes_e_casos_de_revisao(
     assert conflito and all("partição" in linha for linha in conflito)
     # The reviewed case survives as it was.
     assert itens[revisado.sha256] == revisado
-    # The conflict is a problem, so this run removes nothing: the removed row stays, with
-    # its partition, and the output says the removals were skipped.
+    assert "1 itens de outra origem mantidos (revisão conferida, por exemplo)" in saida
+    # Removal is opt-in: the removed row stays, with its partition, and is listed.
     assert itens[removido.sha256].particao == atribuidas[removido.sha256]
     assert "saíram do manifesto" not in saida
-    assert "remoções não aplicadas" in saida
+    assert f"  {removido.arquivo}" in saida.splitlines()
+    assert "use --remover-ausentes" in saida
 
-    # With the CSV fixed, a clean re-import applies the removal and lists it by `arquivo`.
+    # With the CSV fixed, a clean re-import with the flag applies the removal and lists it.
     _escrever_csv(tmp_path / "gabarito.csv", lote2)
-    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto, "--remover-ausentes") == 0
     saida_limpa = capsys.readouterr().out
+    assert "saíram do manifesto" in saida_limpa
     itens = {i.sha256: i for i in ler_manifesto(manifesto)}
     assert removido.sha256 not in itens
     assert f"  {removido.arquivo}" in saida_limpa.splitlines()
@@ -154,11 +168,12 @@ def test_linha_com_problema_nao_remove_nada(
     assert main_gabarito(["particionar", "--manifesto", str(manifesto)]) == 0
     antes = {i.sha256: i for i in ler_manifesto(manifesto)}
 
-    # The image of one row was moved away; the CSV still points to the old path.
+    # The image of one row was moved away; the CSV still points to the old path. Even with
+    # `--remover-ausentes`, a run with problems removes nothing.
     movida = todos[3]
     (dir_gabarito / movida.arquivo).rename(tmp_path / "movida.png")
     capsys.readouterr()
-    codigo = _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto)
+    codigo = _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto, "--remover-ausentes")
     saida = capsys.readouterr().out
 
     assert codigo == 1
@@ -208,9 +223,84 @@ def test_importar_so_um_csv_mantem_os_itens_dos_outros(
     # The CSV passed keeps its partitions too.
     for item in lote_a:
         assert depois[item.sha256].particao == antes[item.sha256].particao
-    # Nothing is listed as removed for the other CSV.
+    # Nothing is listed as removed for the other CSV; it is only counted.
     assert not [i.arquivo for i in lote_b if i.arquivo in saida]
     assert "saíram do manifesto" not in saida
+    assert f"{len(lote_b)} itens de CSVs não lidos agora mantidos como estavam" in saida
+
+
+def test_csvs_de_mesmo_nome_em_pastas_diferentes_nao_somem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Every delivery names its CSVs after the subtype, as the templates do.
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=24)
+    manifesto = dir_gabarito / "importado.jsonl"
+    entregas = [tmp_path / "entrega1", tmp_path / "entrega2"]
+    for entrega, itens in zip(entregas, (todos[:12], todos[12:]), strict=True):
+        entrega.mkdir()
+        _escrever_csv(entrega / "RG_ANTIGO.csv", itens)
+    codigo = main_gabarito(
+        ["importar-csv", "--csv", str(entregas[0]), "--csv", str(entregas[1]),
+         "--imagens", str(dir_gabarito), "--saida", str(manifesto)]
+    )  # fmt: skip
+    assert codigo == 0
+    assert main_gabarito(["particionar", "--manifesto", str(manifesto)]) == 0
+    antes = {i.sha256: i for i in ler_manifesto(manifesto)}
+
+    # Only the second delivery this time, without the flag.
+    capsys.readouterr()
+    assert _importar(entregas[1], dir_gabarito, manifesto) == 0
+    saida = capsys.readouterr().out
+    depois = {i.sha256: i for i in ler_manifesto(manifesto)}
+    assert set(depois) == set(antes)
+    for item in todos[:12]:
+        assert depois[item.sha256] == antes[item.sha256]
+    assert "saíram do manifesto" not in saida
+    assert "12 itens sem linha nos CSVs lidos mantidos; use --remover-ausentes" in saida
+
+
+def test_csv_so_com_cabecalho_nao_tira_nada(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifesto, todos = _gabarito_particionado(tmp_path, 12)
+    antes = ler_manifesto(manifesto)
+    _escrever_csv(tmp_path / "gabarito.csv", [])
+    capsys.readouterr()
+    assert _importar(tmp_path / "gabarito.csv", manifesto.parent, manifesto) == 0
+    saida = capsys.readouterr().out
+    assert ler_manifesto(manifesto) == antes
+    assert "saíram do manifesto" not in saida
+    assert f"{len(todos)} itens sem linha nos CSVs lidos mantidos" in saida
+
+
+def test_remover_ausentes_tira_a_linha_removida(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifesto, todos = _gabarito_particionado(tmp_path, 12)
+    removido = todos[2]
+    _escrever_csv(tmp_path / "gabarito.csv", [i for i in todos if i is not removido])
+
+    # Without the flag the item stays and is listed.
+    capsys.readouterr()
+    assert _importar(tmp_path / "gabarito.csv", manifesto.parent, manifesto) == 0
+    saida = capsys.readouterr().out
+    assert removido.sha256 in {i.sha256 for i in ler_manifesto(manifesto)}
+    assert saida.splitlines()[-2:] == [
+        "1 itens sem linha nos CSVs lidos mantidos; use --remover-ausentes para tirá-los:",
+        f"  {removido.arquivo}",
+    ]
+
+    # With the flag it is dropped and listed.
+    caminho_csv = tmp_path / "gabarito.csv"
+    assert _importar(caminho_csv, manifesto.parent, manifesto, "--remover-ausentes") == 0
+    saida = capsys.readouterr().out
+    assert removido.sha256 not in {i.sha256 for i in ler_manifesto(manifesto)}
+    assert saida.splitlines()[-2:] == [
+        "1 itens dos CSVs lidos saíram do manifesto (linha removida):",
+        f"  {removido.arquivo}",
+    ]
+    assert main_gabarito(["validar", "--manifesto", str(manifesto)]) == 0
 
 
 def _item(arquivo: str, sha: str, particao: str | None, origem: str) -> ItemGabarito:
@@ -233,61 +323,70 @@ def _item(arquivo: str, sha: str, particao: str | None, origem: str) -> ItemGaba
 def test_mescla_casa_pelo_sha256_e_nao_pelo_caminho() -> None:
     anteriores = [_item("antigo/a.png", "a" * 64, "holdout", "importado:g.csv")]
     novos = [_item("novo/a.png", "a" * 64, None, "importado:g.csv")]
-    itens, problemas, removidos, _ = mesclar_com_anterior(novos, anteriores, {"g.csv"})
-    assert [(i.arquivo, i.particao) for i in itens] == [("novo/a.png", "holdout")]
-    assert problemas == [] and removidos == []
+    resultado = mesclar_com_anterior(novos, anteriores, {"g.csv"})
+    assert [(i.arquivo, i.particao) for i in resultado.itens] == [("novo/a.png", "holdout")]
+    assert resultado.problemas == [] and resultado.sem_linha == []
 
 
 def test_mescla_nao_duplica_imagem_de_caso_de_revisao() -> None:
     revisado = _item("imagens/revisao/c.png", "c" * 64, "ajuste", "revisao:caso-1")
     novos = [_item("c.png", "c" * 64, None, "importado:g.csv")]
-    itens, problemas, removidos, _ = mesclar_com_anterior(novos, [revisado], {"g.csv"})
-    assert itens == [revisado]
-    assert len(problemas) == 1 and "c.png" in problemas[0]
-    assert removidos == []
+    resultado = mesclar_com_anterior(novos, [revisado], {"g.csv"})
+    assert resultado.itens == [revisado]
+    assert len(resultado.problemas) == 1 and "c.png" in resultado.problemas[0]
+    assert resultado.sem_linha == []
 
 
 def test_mescla_sem_particao_anterior_aceita_a_do_csv() -> None:
     anteriores = [_item("a.png", "a" * 64, None, "importado:g.csv")]
     novos = [_item("a.png", "a" * 64, "holdout", "importado:g.csv")]
-    itens, problemas, _, _ = mesclar_com_anterior(novos, anteriores, {"g.csv"})
-    assert [i.particao for i in itens] == ["holdout"] and problemas == []
+    resultado = mesclar_com_anterior(novos, anteriores, {"g.csv"})
+    assert [i.particao for i in resultado.itens] == ["holdout"] and resultado.problemas == []
 
 
-def test_mescla_so_remove_itens_dos_csvs_lidos() -> None:
+def test_mescla_so_remove_com_a_opcao_e_so_itens_dos_csvs_lidos() -> None:
     lido = _item("a.png", "a" * 64, "ajuste", "importado:a.csv")
     outro = _item("b.png", "b" * 64, "holdout", "importado:b.csv")
     sem_nome = _item("s.png", "5" * 64, "holdout", "importado:")
-    itens, problemas, removidos, _ = mesclar_com_anterior([], [lido, outro, sem_nome], {"a.csv"})
-    assert itens == [outro, sem_nome]
-    assert problemas == [] and removidos == ["a.png"]
+    anteriores = [lido, outro, sem_nome]
+    # By default nothing is dropped; the item of the CSV read is listed.
+    resultado = mesclar_com_anterior([], anteriores, {"a.csv"})
+    assert resultado.itens == anteriores
+    assert resultado.removidos == [] and resultado.sem_linha == ["a.png"]
+    # With the option, only the item of the CSV read goes.
+    resultado = mesclar_com_anterior([], anteriores, {"a.csv"}, remover_ausentes=True)
+    assert resultado.itens == [outro, sem_nome]
+    assert resultado.problemas == [] and resultado.removidos == ["a.png"]
+    assert resultado.sem_linha == []
 
 
 def test_mescla_imagem_que_mudou_de_csv_leva_a_particao() -> None:
     # The row moved from the RG_ANTIGO CSV to the CIN one; only the CIN CSV is read.
     anteriores = [_item("a.png", "a" * 64, "holdout", "importado:RG_ANTIGO.csv")]
     novos = [_item("a.png", "a" * 64, None, "importado:CIN.csv")]
-    itens, problemas, removidos, _ = mesclar_com_anterior(novos, anteriores, {"CIN.csv"})
-    assert [(i.origem, i.particao) for i in itens] == [("importado:CIN.csv", "holdout")]
-    assert problemas == [] and removidos == []
+    resultado = mesclar_com_anterior(novos, anteriores, {"CIN.csv"}, remover_ausentes=True)
+    assert [(i.origem, i.particao) for i in resultado.itens] == [("importado:CIN.csv", "holdout")]
+    assert resultado.problemas == [] and resultado.removidos == []
 
 
 def test_mescla_com_problema_nao_remove_nada() -> None:
     sumiu = _item("b.png", "b" * 64, "ajuste", "importado:a.csv")
     # A problem while reading the CSVs (reported by the caller).
-    resultado = mesclar_com_anterior([], [sumiu], {"a.csv"}, houve_problemas=True)
+    resultado = mesclar_com_anterior(
+        [], [sumiu], {"a.csv"}, houve_problemas=True, remover_ausentes=True
+    )
     assert resultado.itens == [sumiu]
-    assert resultado.removidos == [] and resultado.remocoes_adiadas == ["b.png"]
+    assert resultado.removidos == [] and resultado.sem_linha == ["b.png"]
     # A problem found by the merge itself (a conflicting partition).
     conflito = _item("a.png", "a" * 64, "holdout", "importado:a.csv")
     novos = [_item("a.png", "a" * 64, "ajuste", "importado:a.csv")]
-    resultado = mesclar_com_anterior(novos, [conflito, sumiu], {"a.csv"})
+    resultado = mesclar_com_anterior(novos, [conflito, sumiu], {"a.csv"}, remover_ausentes=True)
     assert [(i.arquivo, i.particao) for i in resultado.itens] == [
         ("a.png", "holdout"),
         ("b.png", "ajuste"),
     ]
     assert len(resultado.problemas) == 1
-    assert resultado.removidos == [] and resultado.remocoes_adiadas == ["b.png"]
+    assert resultado.removidos == [] and resultado.sem_linha == ["b.png"]
 
 
 def test_manifesto_ilegivel_nao_e_sobrescrito(

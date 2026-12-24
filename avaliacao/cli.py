@@ -6,7 +6,7 @@ avaliar --config <arquivo.toml> --particao <ajuste|holdout> [--modo padrao|batch
 
 gabarito sintetico    --saida DIR [--quantidade N] [--semente S]
 gabarito modelo       --saida DIR   (modelos em branco, um CSV por subtipo)
-gabarito importar-csv --csv ARQ|DIR [--csv …] --imagens DIR --saida MANIFESTO
+gabarito importar-csv --csv ARQ|DIR [--csv …] --imagens DIR --saida MANIFESTO [--remover-ausentes]
 gabarito particionar  --manifesto ARQ [--fracao 0.2]
 gabarito validar      --manifesto ARQ
 gabarito estratificar --manifesto ARQ --saida DIR [--minimo 5]
@@ -146,8 +146,13 @@ def main_gabarito(argv: list[str] | None = None) -> int:
         "--saida",
         type=Path,
         required=True,
-        help="manifesto; se já existir, só tira dele as linhas removidas dos CSVs lidos agora "
-        "e mantém as partições atribuídas",
+        help="manifesto; se já existir, mantém os itens dele e as partições atribuídas",
+    )
+    p.add_argument(
+        "--remover-ausentes",
+        action="store_true",
+        help="tira do manifesto os itens de um CSV lido agora (pelo nome do arquivo) que não "
+        "têm mais linha nele; nada sai se houver problemas",
     )
 
     p = sub.add_parser("particionar", help="atribui ajuste/holdout aos itens sem partição")
@@ -208,10 +213,10 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                 itens.append(item)
         lidos = {c.name for c in arquivos_csv}
         removidos: list[str] = []
-        adiadas: list[str] = []
+        sem_linha: list[str] = []
         if args.saida.exists():
-            # Re-import: assigned partitions, review cases and the items of CSVs not read
-            # this time survive (invariant 12).
+            # Re-import: every previous item and its partition survive (invariant 12), unless
+            # --remover-ausentes asks to drop the rows gone from the CSVs read.
             try:
                 anteriores = ler_manifesto(args.saida)
             except ValueError as erro:
@@ -222,14 +227,18 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                 )
                 return 2
             # A row that failed to import is not a removed row: with problems, drop nothing.
-            itens, problemas_mescla, removidos, adiadas = mesclar_com_anterior(
-                itens, anteriores, lidos, houve_problemas=bool(problemas)
+            itens, problemas_mescla, removidos, sem_linha = mesclar_com_anterior(
+                itens,
+                anteriores,
+                lidos,
+                houve_problemas=bool(problemas),
+                remover_ausentes=args.remover_ausentes,
             )
             problemas += problemas_mescla
         escrever_manifesto(args.saida, itens)
         origens = [csv_de_origem(i) for i in itens]
-        # Items kept by skipped removals name a CSV read now, but were not imported now.
-        importados = sum(1 for o in origens if o in lidos) - len(adiadas)
+        # Items kept with no row name a CSV read now, but were not imported now.
+        importados = sum(1 for o in origens if o in lidos) - len(sem_linha)
         de_outros_csvs = sum(1 for o in origens if o is not None and o not in lidos)
         outra_origem = sum(1 for o in origens if o is None)
         print(f"{importados} itens importados; {len(problemas)} problemas")
@@ -239,11 +248,18 @@ def main_gabarito(argv: list[str] | None = None) -> int:
             print(f"{de_outros_csvs} itens de CSVs não lidos agora mantidos como estavam")
         if outra_origem:
             print(f"{outra_origem} itens de outra origem mantidos (revisão conferida, por exemplo)")
-        if adiadas:
+        if sem_linha and args.remover_ausentes:
             print(
-                f"remoções não aplicadas por causa dos problemas: {len(adiadas)} itens sem "
+                f"remoções não aplicadas por causa dos problemas: {len(sem_linha)} itens sem "
                 "linha nos CSVs lidos ficaram como estavam; corrija e importe de novo"
             )
+        elif sem_linha:
+            print(
+                f"{len(sem_linha)} itens sem linha nos CSVs lidos mantidos; "
+                "use --remover-ausentes para tirá-los:"
+            )
+            for arquivo in sem_linha:
+                print(f"  {arquivo}")
         if removidos:
             print(f"{len(removidos)} itens dos CSVs lidos saíram do manifesto (linha removida):")
             for arquivo in removidos:

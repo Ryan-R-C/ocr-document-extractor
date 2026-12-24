@@ -30,9 +30,10 @@ class Mesclagem(NamedTuple):
     itens: list[ItemGabarito]
     problemas: list[str]
     removidos: list[str]
-    """`arquivo` of each previous item of a CSV read in this run whose row is gone."""
-    remocoes_adiadas: list[str]
-    """The same, when a problem in the run kept them: a clean re-import removes them."""
+    """`arquivo` of each previous item of a CSV read in this run whose row is gone, removed
+    because the caller asked for it (`remover_ausentes`)."""
+    sem_linha: list[str]
+    """The same items, kept: without `remover_ausentes`, or because the run had problems."""
 
 
 def _valor(texto: str, caixa: str | None) -> ValorGabarito | None:
@@ -108,23 +109,27 @@ def mesclar_com_anterior(
     csvs_lidos: Collection[str],
     *,
     houve_problemas: bool = False,
+    remover_ausentes: bool = False,
 ) -> Mesclagem:
     """Merges a fresh import with the manifest it replaces. Pure: touches no file.
 
-    `csvs_lidos` are the names of the CSVs read in this run, as `origem` records them.
+    `csvs_lidos` are the names of the CSVs read in this run, as `origem` records them. A CSV
+    is known only by its file name, and every delivery names them after the subtype, so
+    removal is opt-in.
 
     - Items are matched by sha256, not by path, and the assigned `particao` is carried
       over. A CSV partition that differs from the assigned one is a problem, and the
       assigned one stays: a partition is assigned once and never changes.
     - Previous items that did not come from a CSV (e.g. `revisao:`) are kept as they are;
       a CSV row with the same image is a problem and is not added a second time.
-    - A previously imported item with no row in this run is dropped and listed in
-      `removidos` only when its origem names a CSV read in this run, so a deliberately
-      removed row stays removed. Items from a CSV not read this time, or whose origem names
-      no CSV, are kept as they are, partition included.
+    - A previously imported item with no row in this run is kept as it is, partition
+      included. When its origem names a CSV read in this run it is listed in `sem_linha`;
+      with `remover_ausentes` it is dropped and listed in `removidos` instead, so a
+      deliberately removed row stays removed. Items from a CSV not read this time, or whose
+      origem names no CSV, are always kept.
     - When any problem was reported in the run (`houve_problemas`, for the CSV reading,
-      or one found here), nothing is dropped: a row that failed to import is not a removed
-      row. The items that would go are listed in `remocoes_adiadas` instead.
+      or one found here), nothing is dropped, even with `remover_ausentes`: a row that
+      failed to import is not a removed row.
 
     Messages carry `arquivo` and partition names only, never field values."""
     lidos = {nome for nome in csvs_lidos if nome}
@@ -153,11 +158,11 @@ def mesclar_com_anterior(
             )
         itens.append(novo.model_copy(update={"particao": anterior.particao}))
 
-    remover = not (houve_problemas or problemas)
+    remover = remover_ausentes and not (houve_problemas or problemas)
     vistos = {i.sha256 for i in novos}
     preservados: list[ItemGabarito] = []
     removidos: list[str] = []
-    adiadas: list[str] = []
+    sem_linha: list[str] = []
     for item in anteriores:
         origem_csv = csv_de_origem(item)
         if origem_csv is None:
@@ -168,6 +173,6 @@ def mesclar_com_anterior(
             removidos.append(item.arquivo)
         else:
             if origem_csv in lidos:
-                adiadas.append(item.arquivo)
+                sem_linha.append(item.arquivo)
             preservados.append(item)
-    return Mesclagem([*itens, *preservados], problemas, removidos, adiadas)
+    return Mesclagem([*itens, *preservados], problemas, removidos, sem_linha)
