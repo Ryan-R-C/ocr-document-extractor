@@ -117,8 +117,9 @@ class Rastro:
     preparados: dict[str, CampoPreparado] = field(default_factory=dict)
     validacao: ResultadoValidacao | None = None
     decisao: Decisao | None = None
-    # Every provider call made for the document, billed or not, including those whose
+    # Every call made for the document whose metrics are known, including those whose
     # response was unusable and those of a processing that failed: `custo_brl` sums them.
+    # A failure with nothing measured (network, 4xx, timeout, cancelled call) is not here.
     chamadas: list[MetricasChamada] = field(default_factory=list)
     tempos_ms: dict[str, float] = field(default_factory=dict)
     stubs: list[str] = field(default_factory=list)
