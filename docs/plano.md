@@ -335,11 +335,11 @@ O maior risco é aprovar um valor inventado; o desenho ataca isso, mas só se o 
 **Decisões em aberto**
 
 - [ ] Confirmar os campos críticos por tipo e os nomes exatos do enum de entrada.
-- [ ] Código HTTP para falha de extração: 422 (sugerido) ou 400.
+- [x] Código HTTP para falha de extração: 422 (sugerido) ou 400. (decisão 150: 422)
 - [ ] Tempo máximo de resposta aceito por quem chama, que define se o modo assíncrono entra já.
 - [ ] Modelo inicial: gpt-6.1-terra como ponto de partida, a confirmar pelo baseline.
 - [ ] Leitor de texto: PaddleOCR em CPU ou serviço em nuvem, decidido pela taxa de ancoragem no gabarito.
-- [ ] TTL padrão dos artefatos e quem acessa os casos em revisão.
+- [x] TTL padrão dos artefatos e quem acessa os casos em revisão. (decisão 151: artefatos 8 h, casos em revisão 30 dias, só quem revisa)
 - [ ] Tamanho do gabarito e quantidade mínima de exemplos por subtipo e UF.
 
 ## Referências
