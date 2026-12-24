@@ -105,6 +105,13 @@ def _espacado(digitos: str) -> str:
         ("titulo", "0000 0000 0000", ""),
         ("cnpj", "12.ABC.345/01DE-35", ""),
         ("CNPJ", "12.ABC.345/01DE-35", ""),
+        # A digit glued to a letter just before the date must not take the day's place and
+        # leave the year in clear ("/v1/12/03/1990" was masked whole before).
+        ("/v1/", "12/03/1990", ""),
+        ("v1.", "12.03.1990", ""),
+        ("page1/", "12/03/1990", ""),
+        ("/v1/", "12/03-1990", ""),
+        ("/v1/", "2/10/93", "/x"),
     ],
 )
 def test_mascara_valor_colado_a_letra(antes: str, valor: str, depois: str) -> None:
@@ -168,6 +175,17 @@ def test_rota_recusada_com_cpf_colado_e_mascarada(settings, servico) -> None:
     [evento] = [e for e in _eventos(buffer) if e["event"] == "autenticacao_recusada"]
     assert evento["rota"] == f"/v1/xy***/a***/{id_}"
     _sem_dados_pessoais(buffer.getvalue())
+
+
+def test_rota_recusada_com_data_depois_da_versao_e_mascarada(settings, servico) -> None:
+    """In "/v1/12/03/1990" the "1" of "v1" must not pass for the day: the whole date goes."""
+    cliente = montar_cliente(settings, servico, chave=None)  # criar_app reconfigures the logs
+    buffer = io.StringIO()
+    configurar_logs("DEBUG", json=True, stream=buffer)
+    cliente.get("/v1/12/03/1990")
+    [evento] = [e for e in _eventos(buffer) if e["event"] == "autenticacao_recusada"]
+    assert evento["rota"] == "/v1/***"
+    assert "1990" not in buffer.getvalue() and "12/03" not in buffer.getvalue()
 
 
 def test_limitar_texto_nos_limites() -> None:
