@@ -73,6 +73,26 @@ casos do diagnóstico com a coluna "Proposta de correção" e o efeito das opç�
 `NAO_VERIFICAVEL` e `AUSENTE`. Análise, próximos passos e as propostas ficam marcados
 `_a escrever_`. Um `relatorio.json` antigo sem alguma chave tem a seção omitida, com aviso.
 
+**Invalid verdict and warnings.** The holdout verdict line keeps the statistical result but
+adds an "Inválido" sentence for each reason the number cannot close the gate: the holdout's
+`versao_pipeline` differs from the tuning run's; the report passed as `--holdout` is from
+another partition (`execucao.particao` is not `holdout`); or the run was cut short by the
+budget cap, with the processed and expected counts (originals plus erased-field variants).
+A run counts as cut short when `execucao.orcamento.interrompida` is true, unless the counts
+show every document processed and no call refused: spend can pass the cap on in-flight
+calls after the last document. With the counts missing, it stays cut short.
+
+For the tuning and holdout runs, the draft also warns, in the document and on stderr, when:
+the run was cut short by the budget (for the tuning run this warning is the only effect);
+the erased-field test generated no variants (`execucao.variantes` is 0), so the
+hallucination target was checked without it; or documents or variants ended in
+`ERRO_PROVIDER`, which leaves them out of the verdict without counting as escaped errors or
+hallucinations. The erased-field warning names what the run recorded:
+`campo_apagado_pulados_sem_caixa` (no box in the ground truth and, with
+`usar_ocr_sem_caixa = true`, none found by the OCR either), `campo_apagado_pulados_formato`
+(PDF documents), or neither, as with `ativo = false`. These warnings do not change the
+verdict.
+
 ### Estimativa de custo e orçamento
 
 `--estimar` não chama nenhum provider (nem monta a esteira): lê o manifesto e o tamanho das
