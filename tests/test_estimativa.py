@@ -447,3 +447,23 @@ def test_guarda_nao_soma_falha_sem_chamada_cobrada() -> None:
     with pytest.raises(ErroProvider):
         asyncio.run(guarda.ler(pedido))
     assert guarda.gasto_brl == 0.0 and guarda.chamadas == 0
+
+
+def test_guarda_soma_a_chamada_cobrada_antes_do_fallback() -> None:
+    """The response came from the fallback after the primary billed an unusable one: the
+    guard adds both."""
+    from app.providers.interfaces import MetricasChamada
+
+    anterior = MetricasChamada("a", "m", "e", custo_brl=0.5, sucesso=False)
+
+    class ComFallback:
+        nome = "a"
+
+        async def ler(self, pedido: PedidoVisual) -> RespostaVisual:
+            metricas = MetricasChamada("b", "m", "e", custo_brl=1.0)
+            return RespostaVisual({}, {}, metricas, chamadas_anteriores=(anterior,))
+
+    guarda = estimativa.GuardaOrcamento(ComFallback(), limite_brl=10.0)
+    pedido: Any = None
+    asyncio.run(guarda.ler(pedido))
+    assert guarda.gasto_brl == pytest.approx(1.5) and guarda.chamadas == 2

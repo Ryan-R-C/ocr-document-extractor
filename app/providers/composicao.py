@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 from app.providers.interfaces import (
     ErroProvider,
@@ -44,22 +45,30 @@ async def _chamar[R: (RespostaVisual, LeituraTexto)](
         raise TempoEsgotadoProvider("tempo limite") from None
 
 
-async def _com_fallback[R: (RespostaVisual, LeituraTexto)](
-    principal: Callable[[], Awaitable[R]],
-    fallback: Callable[[], Awaitable[R]] | None,
-) -> R:
+async def _com_fallback(
+    principal: Callable[[], Awaitable[RespostaVisual]],
+    fallback: Callable[[], Awaitable[RespostaVisual]] | None,
+) -> RespostaVisual:
     try:
         return await principal()
     except ErroProvider as erro_principal:
         if fallback is None:
             raise
+        # What the primary billed before failing goes along with whatever the fallback gives.
+        cobradas = erro_principal.chamadas
         try:
-            return await fallback()
-        except TempoEsgotadoProvider:
+            resposta = await fallback()
+        except TempoEsgotadoProvider as erro_fallback:
+            erro_fallback.chamadas = cobradas + erro_fallback.chamadas
             raise
-        except ErroProvider:
+        except ErroProvider as erro_fallback:
             # Se o principal estourou o tempo e o fallback falhou, vale a falha do fallback.
-            raise ErroProvider("principal e fallback falharam") from erro_principal
+            raise ErroProvider(
+                "principal e fallback falharam", chamadas=cobradas + erro_fallback.chamadas
+            ) from erro_principal
+        if not cobradas:
+            return resposta
+        return replace(resposta, chamadas_anteriores=cobradas + resposta.chamadas_anteriores)
 
 
 class LeitorVisualComposto:

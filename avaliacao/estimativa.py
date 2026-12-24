@@ -641,7 +641,7 @@ class GuardaOrcamento:
         except ErroProvider as erro:
             self._somar(erro.chamadas)  # an unusable response is billed all the same
             raise
-        self._somar((resposta.metricas,))
+        self._somar(resposta.chamadas)
         return resposta
 
     def _somar(self, chamadas: Sequence[MetricasChamada]) -> None:

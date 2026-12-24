@@ -42,10 +42,18 @@ class Leitor:
         self.chamadas += 1
         if self.comportamento == "erro":
             raise ErroProvider("x")
+        if self.comportamento == "cobrado":  # a response arrived but was unusable
+            raise ErroProvider("x", chamadas=(self.cobrada,))
         if self.comportamento == "lento":
             await asyncio.sleep(5)
         return RespostaVisual(
             {}, {}, MetricasChamada(self.nome, "m", "leitura_visual", tokens_entrada=self.tokens)
+        )
+
+    @property
+    def cobrada(self) -> MetricasChamada:
+        return MetricasChamada(
+            self.nome, "m", "leitura_visual", self.tokens, custo_brl=0.01, sucesso=False
         )
 
 
@@ -77,6 +85,35 @@ async def test_ambos_falham() -> None:
     with pytest.raises(ErroProvider) as erro:
         await leitor.ler(PEDIDO)
     assert not isinstance(erro.value, TempoEsgotadoProvider)
+
+
+@pytest.mark.anyio
+async def test_fallback_mantem_a_chamada_cobrada_do_principal() -> None:
+    """The primary billed an unusable response and the fallback answered: the response
+    keeps the primary's billed call, so the cost is counted; the read is the fallback's."""
+    principal = Leitor("a", "cobrado")
+    resultado = await LeitorVisualComposto(principal, Leitor("b"), 1.0, {}).ler(PEDIDO)
+    assert resultado.metricas.provider == "b"
+    assert resultado.chamadas_anteriores == (principal.cobrada,)
+    assert [c.provider for c in resultado.chamadas] == ["a", "b"]
+
+
+@pytest.mark.anyio
+async def test_ambos_falham_com_chamadas_cobradas() -> None:
+    principal, reserva = Leitor("a", "cobrado"), Leitor("b", "cobrado")
+    with pytest.raises(ErroProvider) as erro:
+        await LeitorVisualComposto(principal, reserva, 1.0, {}).ler(PEDIDO)
+    assert not isinstance(erro.value, TempoEsgotadoProvider)
+    assert erro.value.chamadas == (principal.cobrada, reserva.cobrada)
+
+
+@pytest.mark.anyio
+async def test_fallback_estoura_tempo_e_mantem_a_chamada_cobrada_do_principal() -> None:
+    principal = Leitor("a", "cobrado")
+    leitor = LeitorVisualComposto(principal, Leitor("b", "lento"), 0.05, {})
+    with pytest.raises(TempoEsgotadoProvider) as erro:
+        await leitor.ler(PEDIDO)
+    assert erro.value.chamadas == (principal.cobrada,)
 
 
 @pytest.mark.anyio

@@ -66,7 +66,7 @@ class ResultadoReleitura:
     def chamadas(self) -> tuple[MetricasChamada, ...]:
         """Every call billed for this re-read, whether or not its response was usable."""
         if self.releitura is not None:
-            return (self.releitura.metricas,)
+            return self.releitura.chamadas
         return self.chamadas_falha
 
     @property

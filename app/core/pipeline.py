@@ -458,10 +458,13 @@ class Esteira:
             raise ErroProvider("recorte recusado pelo provider") from None
         except respostas.RespostaInvalida as erro:
             # The response arrived outside the schema: billed all the same.
-            cobradas = (resposta.metricas,) if resposta is not None else erro.chamadas
+            cobradas = resposta.chamadas if resposta is not None else erro.chamadas
             raise ErroProvider("releitura fora do schema", chamadas=cobradas) from None
         return Releitura(
-            campo=campo, resposta_bruta=resposta.resposta_bruta, metricas=resposta.metricas
+            campo=campo,
+            resposta_bruta=resposta.resposta_bruta,
+            metricas=resposta.metricas,
+            chamadas_anteriores=resposta.chamadas_anteriores,
         )
 
     def _pedido(
@@ -507,7 +510,7 @@ class Esteira:
             resposta, texto = await self._em_paralelo(
                 rastro, ("leitura_visual", self.deps.leitor_visual.ler(pedido)), imagem
             )
-        rastro.chamadas.extend([resposta.metricas, texto.metricas])
+        rastro.chamadas.extend([*resposta.chamadas, texto.metricas])
         leitura = self._interpretar(
             lambda: respostas.interpretar_leitura(
                 resposta.dados, resposta.resposta_bruta, resposta.metricas
@@ -533,7 +536,7 @@ class Esteira:
         pedido = self._pedido(rastro, EtapaVisual.CLASSIFICACAO, imagem, modo)
         with rastro.cronometro("classificacao"):
             resposta = await self._chamar(rastro, self.deps.leitor_visual.ler(pedido))
-        rastro.chamadas.append(resposta.metricas)
+        rastro.chamadas.extend(resposta.chamadas)
         classificacao = self._interpretar(
             lambda: respostas.interpretar_classificacao(
                 resposta.dados, resposta.resposta_bruta, resposta.metricas
@@ -549,7 +552,7 @@ class Esteira:
             extracao, texto = await self._em_paralelo(
                 rastro, ("extracao", self.deps.leitor_visual.ler(pedido)), de_pe
             )
-        rastro.chamadas.extend([extracao.metricas, texto.metricas])
+        rastro.chamadas.extend([*extracao.chamadas, texto.metricas])
         campos = self._interpretar(
             lambda: respostas.interpretar_campos(
                 extracao.dados.get("campos", {}), classificacao.subtipo
@@ -616,7 +619,7 @@ class Esteira:
         except ExceptionGroup as grupo_erros:
             # The document fails, but every call already billed stays in the trace: the read
             # that finished before the other failed, and an unusable response that arrived.
-            rastro.chamadas.extend(_cobradas(tarefa_visual, lambda r: (r.metricas,)))
+            rastro.chamadas.extend(_cobradas(tarefa_visual, lambda r: r.chamadas))
             rastro.chamadas.extend(_cobradas(tarefa_texto, lambda t: (t.metricas,)))
             if grupo_erros.subgroup(ImagemRecusadaLocalmente) is not None:
                 raise FalhaArquivoGrande.de(

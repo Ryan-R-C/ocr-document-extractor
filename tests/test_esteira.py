@@ -841,3 +841,37 @@ async def test_releitura_fora_do_schema_conta_o_custo(settings, gravar, monkeypa
     assert resultado.resposta is not None
     assert resultado.resposta.status is StatusDocumento.REVISAO
     assert cobrada in resultado.rastro.chamadas
+
+
+@pytest.mark.anyio
+async def test_fallback_depois_de_resposta_cobrada_conta_as_duas_chamadas(
+    settings, gravar, monkeypatch
+) -> None:
+    """The primary provider billed an incomplete response and the fallback answered: the
+    document follows the fallback's read, and both calls are in the trace."""
+    from app.core.pipeline import Esteira
+    from app.providers import fabrica
+    from app.providers.fake import FakeLeitorVisual
+    from tests.test_openai import Servidor, leitor, resposta_gravada
+
+    adaptador, _ = leitor(Servidor((200, resposta_gravada(status="incomplete", saida=900))))
+    config = settings.model_copy(
+        update={"leitor_visual_provider": "openai", "provider_fallback": "fake"}
+    )
+    monkeypatch.setattr(
+        fabrica,
+        "_visual",
+        lambda nome, s: adaptador if nome == "openai" else FakeLeitorVisual(s),
+    )
+    conteudo = imagem_png(165)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    resultado = await Esteira(config, fabrica.criar_dependencias(config)).processar(
+        "id", _req(conteudo)
+    )
+
+    assert resultado.resposta is not None
+    assert resultado.resposta.status is StatusDocumento.APROVADO
+    visuais = [c for c in resultado.rastro.chamadas if c.etapa == "leitura_visual"]
+    assert [(c.provider, c.sucesso) for c in visuais] == [("openai", False), ("fake", True)]
+    assert resultado.rastro.custo_brl == pytest.approx(sum(c.custo_brl for c in visuais))
+    assert "+fake:gpt-6.1-terra+" in resultado.resposta.versao_pipeline
