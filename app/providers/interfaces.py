@@ -7,6 +7,7 @@ tokens e custo e devolve `MetricasChamada` em toda chamada.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -30,7 +31,16 @@ class QualidadeCaptura(StrEnum):
 
 
 class ErroProvider(Exception):
-    """Provider falhou depois das novas tentativas do adaptador."""
+    """Provider falhou depois das novas tentativas do adaptador.
+
+    `chamadas` holds the calls the provider billed before failing: a response that arrived
+    but was unusable (incomplete, refused, not valid JSON, outside the schema). The core adds
+    them to the cost; they never feed a decision. Empty when nothing was billed.
+    """
+
+    def __init__(self, *args: object, chamadas: Sequence[MetricasChamada] = ()) -> None:
+        super().__init__(*args)
+        self.chamadas: tuple[MetricasChamada, ...] = tuple(chamadas)
 
 
 class TempoEsgotadoProvider(ErroProvider):
