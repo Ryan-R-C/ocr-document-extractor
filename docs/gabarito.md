@@ -210,6 +210,12 @@ campo é alucinação. Sem `caixa` no gabarito, o `LocalizadorValorPorOCR` procu
 conferido nas palavras do OCR configurado (PaddleOCR): `--ocr` no comando, ou
 `usar_ocr_sem_caixa = true` na seção `[campo_apagado]` da rodada.
 
+**On the synthetic ground truth.** `uv run gabarito sintetico` also records, for every
+variant that `avaliar` generates with the default `[campo_apagado]` section, what a correct
+reader returns: the erased field `ILEGIVEL` or `AUSENTE`, the OCR without the words inside
+the erased box, everything else as in the original. So `make avaliar` exercises the test
+instead of refusing every variant with `NENHUM_DOCUMENTO`.
+
 ## Casos em revisão viram gabarito
 
 Os casos que a esteira mandou para revisão são conferidos por uma pessoa e entram no

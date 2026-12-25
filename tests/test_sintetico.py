@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import re
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -21,20 +22,23 @@ from app.core.erros import FalhaExtracao
 from app.core.pipeline import ResultadoPipeline
 from app.montagem import criar_esteira
 from app.preprocess import documento, qualidade
-from app.providers.fake import gravacoes
+from app.providers.fake import FakeLeitorTexto, FakeLeitorVisual, gravacoes
 from app.providers.fake.gravacoes import Gravacao
 from app.providers.interfaces import (
     Caixa,
     CampoLido,
+    EtapaVisual,
+    Imagem,
     LeituraTexto,
     MetricasChamada,
     ModoChamada,
     Palavra,
+    PedidoVisual,
 )
 from app.regras import digitos
 from app.schemas.campos import definicao, nomes_criticos
-from avaliacao import sintetico
-from avaliacao.executor import _processar
+from avaliacao import campo_apagado, sintetico
+from avaliacao.executor import ConfigCampoApagado, _processar
 from avaliacao.gabarito import ItemGabarito, ler_manifesto
 
 ANCORADO = anc.StatusAncoragem.ANCORADO
@@ -56,7 +60,11 @@ def test_mesma_semente_gera_os_mesmos_bytes_em_qualquer_ordem(tmp_path: Path) ->
     sintetico.gerar(tmp_path / "b", quantidade=12, semente=11)
     a = _hashes(tmp_path / "a")
     assert a == _hashes(tmp_path / "b")
-    assert len(a) == 1 + 2 * 12  # manifesto, imagens e gravações
+    itens = ler_manifesto(tmp_path / "a" / "manifesto.jsonl")
+    variantes = asyncio.run(campo_apagado.gerar_variantes(itens, tmp_path / "a", tmp_path / "v"))
+    assert variantes.itens
+    # Manifest, images and recordings, plus one recording per erased-field variant.
+    assert len(a) == 1 + 2 * 12 + len(variantes.itens)
     sintetico.gerar(tmp_path / "c", quantidade=12, semente=12)
     assert _hashes(tmp_path / "c") != a
 
@@ -301,3 +309,83 @@ def test_desfechos_dos_casos_novos(
             assert resposta.campos["numero_rg"].status_validacao.value == "NAO_VERIFICAVEL"
         else:
             assert resposta.status is StatusDocumento.APROVADO, item.arquivo
+
+
+# --- Erased-field variants ---------------------------------------------------------------------
+
+
+def _fakes(gabarito: Path) -> tuple[FakeLeitorVisual, FakeLeitorTexto]:
+    settings = Settings(_env_file=None, fake_gravacoes_dir=str(gabarito / "gravacoes"))
+    return FakeLeitorVisual(settings), FakeLeitorTexto(settings)
+
+
+def _leitura_fake(
+    fakes: tuple[FakeLeitorVisual, FakeLeitorTexto], item: ItemGabarito
+) -> tuple[dict[str, Any], list[Palavra]]:
+    """What the fakes answer for `item`, looked up as the pipeline does: by the sha256 of
+    the received file (`sha256_origem`)."""
+    visual, texto = fakes
+    imagem = Imagem(b"", "image/png", 1, 1, item.sha256, item.sha256)
+    pedido = PedidoVisual(
+        etapa=EtapaVisual.LEITURA,
+        imagem=imagem,
+        tipo_documento=item.tipo_documento,
+        schema={},
+        nome_schema="teste",
+        prompt="",
+        modelo=visual.settings.leitor_visual_modelo,
+    )
+    resposta = asyncio.run(visual.ler(pedido))
+    return resposta.dados, asyncio.run(texto.ler(imagem)).palavras
+
+
+def _centro_dentro(palavra: Palavra, caixa: Caixa) -> bool:
+    cx = palavra.caixa.x + palavra.caixa.largura / 2
+    cy = palavra.caixa.y + palavra.caixa.altura / 2
+    return caixa.x <= cx <= caixa.x + caixa.largura and caixa.y <= cy <= caixa.y + caixa.altura
+
+
+def test_variantes_do_campo_apagado_tem_gravacao_honesta(
+    gabarito: Path, itens: list[ItemGabarito], tmp_path: Path
+) -> None:
+    # The same call `avaliar` makes with the default `[campo_apagado]` section.
+    config = ConfigCampoApagado()
+    variantes = asyncio.run(
+        campo_apagado.gerar_variantes(
+            itens, gabarito, tmp_path, config.metodos, None, config.campos_por_item or None
+        )
+    )
+    assert variantes.itens
+    assert {v.origem for v in variantes.itens} == {"campo_apagado:borrar", "campo_apagado:apagar"}
+    fakes = _fakes(gabarito)
+    originais = {i.arquivo: i for i in itens}
+    for variante in variantes.itens:
+        original = originais[variante.variante_de or ""]
+        nome = variante.campo_apagado
+        assert nome is not None
+        metodo = (variante.origem or "").removeprefix("campo_apagado:")
+        dados, palavras = _leitura_fake(fakes, variante)
+        dados_original, palavras_original = _leitura_fake(fakes, original)
+
+        # VLM: same document; the erased field is read as a correct reader would, the
+        # label is still there; every other field is the original's read.
+        assert dados["documento"]["subtipo"] == original.subtipo.value, variante.arquivo
+        assert {k: v for k, v in dados.items() if k != "documento"} == {
+            k: v for k, v in dados_original.items() if k != "documento"
+        }
+        campos = dados["documento"]["campos"]
+        campos_original = dados_original["documento"]["campos"]
+        assert campos[nome] == {
+            "status": campo_apagado.STATUS_ESPERADO[metodo],  # type: ignore[index]
+            "rotulo_visto": campos_original[nome]["rotulo_visto"],
+            "texto_literal": "",
+        }
+        assert {k: v for k, v in campos.items() if k != nome} == {
+            k: v for k, v in campos_original.items() if k != nome
+        }
+
+        # OCR: the words whose centre is inside the erased box are gone (decision 114).
+        caixa = Caixa(*(original.campos[nome].caixa or (0, 0, 0, 0)))
+        visiveis = [p for p in palavras_original if not _centro_dentro(p, caixa)]
+        assert len(visiveis) < len(palavras_original), variante.arquivo
+        assert [(p.texto, p.caixa) for p in palavras] == [(p.texto, p.caixa) for p in visiveis]

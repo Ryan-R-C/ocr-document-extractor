@@ -11,6 +11,7 @@ import pytest
 
 from app.api.contrato import UF, StatusLeitura, Subtipo
 from app.config import Settings
+from app.core.pipeline import ResultadoPipeline
 from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import CampoGravado, PalavraGravada
 from app.providers.interfaces import Caixa
@@ -87,8 +88,14 @@ def test_avaliador_ponta_a_ponta(gabarito: Path, tmp_path: Path) -> None:
     origens = [i.origem for i in itens]
     if "sintetico:alucina_ausente" in origens:
         assert geral["alucinacoes"] >= 1
-    # Variantes sem gravação viram 422 NENHUM_DOCUMENTO: sem valor, sem alucinação.
-    assert m["campo_apagado"]["alucinacoes"] == 0
+    # The synthetic ground truth records a correct reader for every variant, so each erased
+    # field is read and none hallucinates. Blurred, the critical field is ILEGIVEL (422 after
+    # the read); filled, it is AUSENTE: review, or 422 LADO_SEM_DADOS when it was the only
+    # critical field on the side. No variant is approved.
+    ca = m["campo_apagado"]
+    assert ca["variantes"] == ca["campos_apagados"] == execucao["variantes"]
+    assert set(ca["desfechos"]) == {"REVISAO", "RECUSADO"}
+    assert ca["alucinacoes"] == 0
 
 
 def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path: Path) -> None:
@@ -129,6 +136,77 @@ def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path:
     assert ca["alucinacoes"] == len(previa.itens)
     # O OCR não ancora o campo apagado: a alucinação do VLM nunca chega a APROVADO.
     assert ca["alucinacoes_em_aprovados"] == 0
+
+
+def _sem_tempos(valor: object) -> object:
+    """The report without measured times, which change from one run to the next."""
+    if isinstance(valor, dict):
+        return {
+            k: _sem_tempos(v)
+            for k, v in valor.items()
+            if k not in {"latencia_ms", "tempos_ms", "duracao_s"}
+        }
+    if isinstance(valor, list):
+        return [_sem_tempos(v) for v in valor]
+    return valor
+
+
+# Report sections that count the erased-field variants on purpose.
+_COM_VARIANTES = {"campo_apagado", "erros_escapados", "alucinacoes", "diagnostico"}
+
+
+def _dos_originais(m: dict) -> object:
+    """The report without what counts the variants: hallucination in approved critical
+    fields counts them in the numerator and the denominator (`metricas`, `confianca`)."""
+    geral = {k: v for k, v in m["geral"].items() if not k.endswith("_incluindo_campo_apagado")}
+    metas = {k: v for k, v in m["metas"].items() if k != "alucinacao_criticos_aprovados"}
+    confianca = {
+        k: {"erro_escapado": v["erro_escapado"]} if isinstance(v, dict) else v
+        for k, v in m["confianca"].items()
+    }
+    fora = _COM_VARIANTES | {"geral", "metas", "confianca"}
+    resto = {k: v for k, v in m.items() if k not in fora}
+    return _sem_tempos({"geral": geral, "metas": metas, "confianca": confianca, **resto})
+
+
+def test_avaliador_le_o_campo_apagado_das_variantes_do_sintetico(
+    gabarito: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vistos: list[metricas.Registros] = []
+    registrar = metricas.registrar
+
+    def espiar(
+        registros: metricas.Registros, item: ItemGabarito, resultado: ResultadoPipeline
+    ) -> None:
+        registrar(registros, item, resultado)
+        if not vistos:
+            vistos.append(registros)
+
+    monkeypatch.setattr(metricas, "registrar", espiar)
+    config = _config(gabarito, tmp_path / "com")
+    relatorio, _ = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+    monkeypatch.undo()
+    [registros] = vistos
+
+    variantes = [d for d in registros.documentos if d.variante]
+    assert len(variantes) == relatorio["execucao"]["variantes"] > 0
+    # Every variant reaches the read: none is refused for want of a document.
+    assert [d.id for d in variantes if "NENHUM_DOCUMENTO" in d.motivos] == []
+    # Every erased field is read by the VLM, as a correct reader reads it.
+    apagados = [c for c in registros.campos if c.campo_apagado]
+    assert len(apagados) == len(variantes)
+    assert {c.esperado_status for c in apagados} == {"ILEGIVEL", "AUSENTE"}
+    assert [c.id for c in apagados if c.status_vlm != c.esperado_status] == []
+    ca = relatorio["metricas"]["campo_apagado"]
+    assert ca["campos_apagados"] == len(apagados)
+    assert ca["alucinacoes"] == 0 and ca["medicao_alucinacoes"] == 0
+
+    # The originals are measured exactly as in a run without the erased-field test.
+    sem = _config(gabarito, tmp_path / "sem")
+    sem.campo_apagado.ativo = False
+    sem_variantes, _ = asyncio.run(avaliar(sem, "ajuste", settings=_settings(sem)))
+    assert sem_variantes["execucao"]["variantes"] == 0
+    assert _dos_originais(relatorio["metricas"]) == _dos_originais(sem_variantes["metricas"])
 
 
 def test_gravacao_da_variante_tira_do_ocr_o_que_foi_apagado() -> None:
