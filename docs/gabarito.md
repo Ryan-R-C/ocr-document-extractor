@@ -33,6 +33,7 @@ Uma linha por imagem; `arquivo` é relativo ao diretório do manifesto.
 
 Os nomes de campo são os de `app/schemas/campos.py`; campo fora do subtipo é recusado.
 Campo que não aparece no manifesto não é avaliado.
+`gabarito validar` reports a critical field that is missing (see **What `validar` checks**).
 
 ## Partição holdout
 
@@ -67,6 +68,24 @@ does not validate. The message names the file, the line and, for each problem, t
 path and the error type, never the value: `manifesto.jsonl:2: campos.cpf.valor: string_type`.
 A key the code does not define shows as `?`, and a line that is not UTF-8 (a manifest saved
 in Latin-1 by a spreadsheet) as `json_invalid`.
+
+**What `validar` checks.** Once every line validates, `validar` prints each problem on its
+own line, then `ok` or the count (`3 problemas`), and exits with code 1 when there is any:
+
+- each file exists, matches its `sha256` and is not the same image as another item;
+- each critical field of the subtype is in `campos`. A blank critical cell in the CSV drops
+  the field from the manifest, and the evaluator only scores the fields it finds there: a
+  wrong value approved in that field would go uncounted, and the field would leave the
+  denominator of the escaped error. `AUSENTE` and `ILEGIVEL` are answers, not blanks;
+- each `valor` passes the field normaliser. A value it rejects (a date a spreadsheet turned
+  into `5/7/2001`, a CPF read as a number that lost its leading zero, a `?` for a doubtful
+  character) is compared as raw text and, apart from an ISO date, can never equal what
+  the system returns, so an approved document would count it as an escaped error.
+
+The content problems name the file and the field, never the value:
+`cpf/0001.png: campo crítico cpf vazio (preencha o valor, AUSENTE ou ILEGIVEL)` and
+`cpf/0001.png: campo data_nascimento com valor que o normalizador DATA recusa`. `avaliar`
+does not run these checks: run `validar` after each import.
 
 ### Rascunho do relatório do Portão 2+3
 
