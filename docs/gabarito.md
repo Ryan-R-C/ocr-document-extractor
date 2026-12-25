@@ -117,8 +117,11 @@ hallucination target was checked without it; or documents or variants ended in
 hallucinations. The erased-field warning names what the run recorded:
 `campo_apagado_pulados_sem_caixa` (no box in the ground truth and, with
 `usar_ocr_sem_caixa = true`, none found by the OCR either), `campo_apagado_pulados_formato`
-(PDF documents), or neither, as with `ativo = false`. These warnings do not change the
-verdict.
+(PDF documents), or neither, as with `ativo = false`. It also warns when variants were
+generated but some or all of their erased fields never reached the VLM read
+(`metricas.campo_apagado.lidas` below `campos_apagados`), with the counts and the reasons;
+with none read, it says the hallucination was not measured. A `relatorio.json` from before
+`lidas` existed gets no such warning. These warnings do not change the verdict.
 
 ### Estimativa de custo e orçamento
 
@@ -215,6 +218,15 @@ variant that `avaliar` can generate (any `campos_por_item` and methods), what a 
 reader returns: the erased field `ILEGIVEL` or `AUSENTE`, the OCR without the words inside
 the erased box, everything else as in the original. So `make avaliar` exercises the test
 instead of refusing every variant with `NENHUM_DOCUMENTO`.
+
+**Read, not just zero.** Only an erased field the VLM actually read measures hallucination.
+A variant refused before the read (quality rejection, `NENHUM_DOCUMENTO`,
+`TIPO_DIVERGENTE`, provider error) measures nothing; one refused after it
+(`CAMPO_CRITICO_ILEGIVEL`, `LADO_SEM_DADOS`) is a valid measurement. The
+`metricas.campo_apagado` block of `relatorio.json` has `lidas` (erased fields read by the
+VLM), `motivos_nao_lidas` (422 reason → count for the others, `nao_lida` when no reason was
+recorded) and `taxa_alucinacao` = `alucinacoes / lidas`, `null` when nothing was read. The
+report line shows "lidas L de N" and, with `L = 0`, "não medido" instead of a 0% rate.
 
 ## Casos em revisão viram gabarito
 
