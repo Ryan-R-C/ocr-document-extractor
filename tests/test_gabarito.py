@@ -123,6 +123,14 @@ def test_modelos_do_gabarito_escondem_a_entrada_nos_erros() -> None:
     _sem_entrada(str(info.value))
 
 
+def test_campo_fora_do_subtipo_nao_cita_a_chave() -> None:
+    """A key of `campos` is data: the model validator counts the unknown keys instead of
+    quoting them."""
+    with pytest.raises(ValueError, match="1 campos fora do subtipo RG_ANTIGO") as info:
+        ItemGabarito.model_validate(_item(campos={CPF: {"valor": "1"}}))
+    _sem_entrada(str(info.value))
+
+
 def test_linha_fora_de_utf8_e_linha_invalida(tmp_path: Path) -> None:
     """A manifest saved by a spreadsheet in Latin-1: the error names the line, like any
     other invalid line, and callers handle one error type."""

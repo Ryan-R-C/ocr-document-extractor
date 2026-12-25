@@ -39,9 +39,10 @@ Particao = Literal["ajuste", "holdout"]
 QUALIDADES: tuple[Qualidade, ...] = ("foto", "xerox", "print")
 
 
-# hide_input_in_errors: a ValidationError of these models never quotes the values it got
-# (invariant 10). Pydantic reads it from the model validated, so both models need it: the
-# CSV importer and the review import validate ValorGabarito on its own.
+# A ValidationError of these models never quotes the values it got (invariant 10):
+# hide_input_in_errors drops the input, and no validator message names a value or a key of
+# `campos`. Pydantic reads the setting from the model validated, so both models need it:
+# the CSV importer and the review import validate ValorGabarito on its own.
 class ValorGabarito(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -85,7 +86,8 @@ class ItemGabarito(BaseModel):
             raise ValueError(f"subtipo {self.subtipo} não pertence a {self.tipo_documento}")
         desconhecidos = [n for n in self.campos if definicao(self.subtipo, n) is None]
         if desconhecidos:
-            raise ValueError(f"campos fora do subtipo {self.subtipo}: {desconhecidos}")
+            # Counted, not listed: a key of `campos` is data too.
+            raise ValueError(f"{len(desconhecidos)} campos fora do subtipo {self.subtipo}")
         return self
 
     @property
