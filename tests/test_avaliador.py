@@ -166,14 +166,35 @@ def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path:
         assert da_variante.leitura_texto is not None
         assert len(da_variante.leitura_texto.palavras) < len(gravacao.leitura_texto.palavras)
         gravacoes.salvar(gabarito / "gravacoes", variante.sha256, da_variante)
+    # Two other variants lose their recording: refused with NENHUM_DOCUMENTO before the
+    # read, they stay out of the rate's denominator.
+    todas = asyncio.run(
+        campo_apagado.gerar_variantes(
+            [i for i in ler_manifesto(gabarito / "manifesto.jsonl") if i.particao == "ajuste"],
+            gabarito,
+            tmp_path / "todas",
+            ["borrar"],
+        )
+    )
+    sem_leitura = [v for v in todas.itens if v.variante_de not in {i.arquivo for i in itens}]
+    k = 2
+    assert len(sem_leitura) >= k
+    for variante in sem_leitura[:k]:
+        gravacoes.caminho(gabarito / "gravacoes", variante.sha256).unlink()
 
     config.campo_apagado.metodos = ["borrar"]
-    relatorio, _ = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+    relatorio, pasta = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
     ca = relatorio["metricas"]["campo_apagado"]
     # Only the variants recorded above hallucinate; the rate is over the fields read.
-    assert ca["alucinacoes"] == len(previa.itens)
-    assert ca["lidas"] == ca["campos_apagados"]
+    assert ca["alucinacoes"] == len(previa.itens) > 0
+    assert ca["lidas"] == ca["campos_apagados"] - k
+    assert ca["motivos_nao_lidas"] == {"NENHUM_DOCUMENTO": k}
     assert ca["taxa_alucinacao"] == pytest.approx(ca["alucinacoes"] / ca["lidas"])
+    assert ca["taxa_alucinacao"] != pytest.approx(ca["alucinacoes"] / ca["campos_apagados"])
+    texto = (pasta / "relatorio.md").read_text(encoding="utf-8")
+    linha = next(x for x in texto.splitlines() if x.startswith("- Alucinações no campo apagado"))
+    assert f"lidas {ca['lidas']} de {ca['campos_apagados']}" in linha
+    assert f"não lidas: NENHUM_DOCUMENTO: {k}" in linha
     # O OCR não ancora o campo apagado: a alucinação do VLM nunca chega a APROVADO.
     assert ca["alucinacoes_em_aprovados"] == 0
 
