@@ -23,7 +23,7 @@ from app.preprocess.decodificacao import ArquivoRecebido, detectar_formato
 from app.providers.fabrica import ProviderNaoImplementado, criar_dependencias_batch
 from app.providers.interfaces import ModoChamada
 from avaliacao import campo_apagado, estimativa, metricas, nao_aprovados, redecisao, relatorio
-from avaliacao.campo_apagado import METODOS, LocalizadorValorPorOCR, Metodo
+from avaliacao.campo_apagado import CAMPOS_POR_ITEM, METODOS, LocalizadorValorPorOCR, Metodo
 from avaliacao.estimativa import ConfigEstimativa, GuardaOrcamento, OrcamentoInsuficiente
 from avaliacao.gabarito import ItemGabarito, Particao, ler_manifesto, sha256_arquivo
 
@@ -34,7 +34,7 @@ class ConfigCampoApagado(BaseModel):
     ativo: bool = True
     metodos: list[Metodo] = Field(default_factory=lambda: list(METODOS))
     # Campos críticos apagados por item (escolhidos pelo hash); 0 ou ausente = todos.
-    campos_por_item: int = Field(default=1, ge=0)
+    campos_por_item: int = Field(default=CAMPOS_POR_ITEM, ge=0)
     # Sem caixa no gabarito, procura o valor conferido nas palavras do OCR configurado.
     usar_ocr_sem_caixa: bool = False
 

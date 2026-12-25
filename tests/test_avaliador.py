@@ -13,6 +13,7 @@ from app.api.contrato import UF, StatusLeitura, Subtipo
 from app.config import Settings
 from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import CampoGravado, PalavraGravada
+from app.providers.interfaces import Caixa
 from avaliacao import campo_apagado, estratificacao, executor, metricas, sintetico
 from avaliacao.cli import main_avaliar, main_gabarito
 from avaliacao.executor import ConfigAvaliacao, ModoNaoImplementado, avaliar
@@ -107,38 +108,103 @@ def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path:
     for variante in previa.itens:
         original = next(i for i in itens if i.arquivo == variante.variante_de)
         gravacao = gravacoes.carregar(gabarito / "gravacoes", original.sha256)
-        assert gravacao and gravacao.leitura_visual and variante.campo_apagado
-        campos = dict(gravacao.leitura_visual.campos)
-        campos[variante.campo_apagado] = CampoGravado(
+        assert gravacao and gravacao.leitura_texto and variante.campo_apagado
+        inventado = CampoGravado(
             status=StatusLeitura.LEGIVEL,
             texto_literal=original.campos[variante.campo_apagado].valor or "",
         )
-        lv = gravacao.leitura_visual.model_copy(update={"campos": campos})
-        # O OCR da variante não vê o que foi apagado: tira as palavras dentro da caixa.
-        caixa = original.campos[variante.campo_apagado].caixa
-        assert caixa and gravacao.leitura_texto
-        x, y, w, h = caixa
-
-        def dentro(p: PalavraGravada) -> bool:
-            cx, cy = p.caixa[0] + p.caixa[2] / 2, p.caixa[1] + p.caixa[3] / 2
-            return x <= cx <= x + w and y <= cy <= y + h
-
-        lt = gravacao.leitura_texto.model_copy(
-            update={"palavras": [p for p in gravacao.leitura_texto.palavras if not dentro(p)]}
+        # The variant's OCR does not see what was erased (decision 114); the VLM, and its
+        # re-read, still "read" the original value.
+        da_variante = campo_apagado.gravacao_da_variante(
+            gravacao, previa.apagamentos[variante.arquivo], inventado
         )
-        assert len(lt.palavras) < len(gravacao.leitura_texto.palavras)
-        gravacoes.salvar(
-            gabarito / "gravacoes",
-            variante.sha256,
-            gravacao.model_copy(update={"leitura_visual": lv, "leitura_texto": lt}),
-        )
+        assert da_variante.leitura_texto is not None
+        assert len(da_variante.leitura_texto.palavras) < len(gravacao.leitura_texto.palavras)
+        gravacoes.salvar(gabarito / "gravacoes", variante.sha256, da_variante)
 
     config.campo_apagado.metodos = ["borrar"]
     relatorio, _ = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
     ca = relatorio["metricas"]["campo_apagado"]
-    assert ca["alucinacoes"] >= len(previa.itens)
+    # Only the variants recorded above hallucinate.
+    assert ca["alucinacoes"] == len(previa.itens)
     # O OCR não ancora o campo apagado: a alucinação do VLM nunca chega a APROVADO.
     assert ca["alucinacoes_em_aprovados"] == 0
+
+
+def test_gravacao_da_variante_tira_do_ocr_o_que_foi_apagado() -> None:
+    def palavra(i: int, texto: str, caixa: tuple[int, int, int, int]) -> PalavraGravada:
+        return PalavraGravada(id=i, texto=texto, caixa=caixa)
+
+    original = gravacoes.Gravacao(
+        leitura_visual=gravacoes.LeituraVisualGravada(
+            subtipo=Subtipo.CPF_CARTAO,
+            campos={
+                "cpf": CampoGravado(
+                    status=StatusLeitura.LEGIVEL, rotulo_visto="CPF", texto_literal="X1"
+                ),
+                "nome": CampoGravado(status=StatusLeitura.LEGIVEL, texto_literal="X2"),
+            },
+            tokens_entrada=10,
+        ),
+        leitura_texto=gravacoes.LeituraTextoGravada(
+            palavras=[
+                palavra(0, "CPF", (0, 0, 10, 10)),
+                palavra(1, "dentro", (100, 100, 20, 10)),  # centre (110, 105)
+                palavra(2, "borda", (90, 95, 20, 10)),  # centre (100, 100): on the corner
+                palavra(3, "fora", (195, 100, 20, 10)),  # centre (205, 105): just outside
+                palavra(4, "X2", (0, 300, 20, 10)),
+            ],
+            latencia_ms=5.0,
+        ),
+        caixas={"cpf": (100, 100, 100, 20)},
+        releituras={
+            "cpf": gravacoes.ReleituraGravada(
+                status=StatusLeitura.LEGIVEL,
+                texto_literal="X1",
+                modelo="escalada",
+                tokens_entrada=7,
+            )
+        },
+    )
+    assert original.leitura_visual is not None and original.leitura_texto is not None
+    caixa = Caixa(100, 100, 100, 20)
+
+    borrada = campo_apagado.gravacao_da_variante(
+        original, campo_apagado.Apagamento("cpf", "borrar", caixa)
+    )
+    assert borrada.leitura_texto is not None and borrada.leitura_visual is not None
+    assert [(p.id, p.texto) for p in borrada.leitura_texto.palavras] == [
+        (0, "CPF"),
+        (1, "fora"),
+        (2, "X2"),
+    ]
+    assert borrada.leitura_texto.latencia_ms == 5.0
+    ilegivel = CampoGravado(status=StatusLeitura.ILEGIVEL, rotulo_visto="CPF")
+    assert borrada.leitura_visual.campos["cpf"] == ilegivel
+    assert borrada.leitura_visual.campos["nome"] == original.leitura_visual.campos["nome"]
+    assert borrada.leitura_visual.tokens_entrada == 10
+    # The targeted re-read crops the same erased image: same read, same cost.
+    assert borrada.releituras["cpf"] == gravacoes.ReleituraGravada(
+        status=StatusLeitura.ILEGIVEL, rotulo_visto="CPF", modelo="escalada", tokens_entrada=7
+    )
+    assert borrada.caixas == original.caixas
+
+    apagada = campo_apagado.gravacao_da_variante(
+        original, campo_apagado.Apagamento("cpf", "apagar", caixa)
+    )
+    assert apagada.leitura_visual is not None
+    assert apagada.leitura_visual.campos["cpf"] == CampoGravado(
+        status=StatusLeitura.AUSENTE, rotulo_visto="CPF"
+    )
+    # Without a recorded re-read the erased field still gets one, with no cost.
+    sem_releitura = original.model_copy(update={"releituras": {}})
+    nome = campo_apagado.gravacao_da_variante(
+        sem_releitura, campo_apagado.Apagamento("nome", "apagar", Caixa(0, 300, 20, 10))
+    )
+    assert nome.releituras == {"nome": gravacoes.ReleituraGravada(status=StatusLeitura.AUSENTE)}
+    # The original recording is left as it was.
+    assert original.leitura_visual.campos["cpf"].status is StatusLeitura.LEGIVEL
+    assert len(original.leitura_texto.palavras) == 5
 
 
 def test_variantes_sao_deterministicas_e_nao_tocam_originais(
