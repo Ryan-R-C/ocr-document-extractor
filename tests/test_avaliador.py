@@ -152,21 +152,24 @@ def _sem_tempos(valor: object) -> object:
 
 
 # Report sections that count the erased-field variants on purpose.
-_COM_VARIANTES = {"campo_apagado", "erros_escapados", "alucinacoes", "diagnostico"}
+_COM_VARIANTES = {"campo_apagado", "alucinacoes"}
 
 
 def _dos_originais(m: dict) -> object:
-    """The report without what counts the variants: hallucination in approved critical
-    fields counts them in the numerator and the denominator (`metricas`, `confianca`)."""
-    geral = {k: v for k, v in m["geral"].items() if not k.endswith("_incluindo_campo_apagado")}
-    metas = {k: v for k, v in m["metas"].items() if k != "alucinacao_criticos_aprovados"}
+    """The report without what counts the variants on purpose: the erased-field section, the
+    list of hallucinations and the totals "including the erased field", and the measurement
+    mode's hallucination in approved critical fields, whose denominator counts every critical
+    field read. Everything else, the gate's `esteira` figures included, must be the same."""
+    geral = {k: v for k, v in m["geral"].items() if k != "alucinacoes_incluindo_campo_apagado"}
     confianca = {
-        k: {"erro_escapado": v["erro_escapado"]} if isinstance(v, dict) else v
+        k: {kk: vv for kk, vv in v.items() if kk != "alucinacao_criticos_aprovados"}
+        if k == "medicao"
+        else v
         for k, v in m["confianca"].items()
     }
-    fora = _COM_VARIANTES | {"geral", "metas", "confianca"}
+    fora = _COM_VARIANTES | {"geral", "confianca"}
     resto = {k: v for k, v in m.items() if k not in fora}
-    return _sem_tempos({"geral": geral, "metas": metas, "confianca": confianca, **resto})
+    return _sem_tempos({"geral": geral, "confianca": confianca, **resto})
 
 
 def test_avaliador_le_o_campo_apagado_das_variantes_do_sintetico(
