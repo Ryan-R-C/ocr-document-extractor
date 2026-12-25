@@ -58,15 +58,19 @@ class ErroRevisao(ValueError):
     pass
 
 
+# Like the ground-truth models, a second layer: a ValidationError of these models never quotes
+# the values it got (invariant 10). Pydantic reads the setting from the model validated, so
+# both need it. The error path still holds the keys of `correcao.json`, which is why
+# `importar` reports with `problemas_de_validacao` and never prints the error itself.
 class CampoCorrigido(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     status: str | None = None
     valor: str | None = None
 
 
 class Correcao(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     id_caso: str
     tipo_documento: TipoDocumento

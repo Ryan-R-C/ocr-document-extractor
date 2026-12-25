@@ -13,7 +13,7 @@ import pytest
 
 from app.armazenamento.modelos import CasoRevisao
 from avaliacao.gabarito import ler_manifesto
-from avaliacao.revisao import ErroRevisao, exportar, importar, main
+from avaliacao.revisao import CampoCorrigido, Correcao, ErroRevisao, exportar, importar, main
 from tests.conftest import (
     NOME_SINTETICO,
     b64,
@@ -273,3 +273,14 @@ def test_campo_de_outro_subtipo_e_nomeado(cliente, gravar, repositorio, objetos,
     with pytest.raises(ErroRevisao) as info:
         importar(pasta, tmp_path / "gabarito", None)
     assert str(info.value) == "campos fora do subtipo CPF_CARTAO: ['?', 'orgao_emissor']"
+
+
+def test_modelos_da_correcao_escondem_a_entrada_nos_erros() -> None:
+    """Second layer: a ValidationError of the correction models, wherever it is raised or
+    printed, does not echo the input; its message text stays as useful as before."""
+    with pytest.raises(ValueError, match=r"campos\.cpf\.valor") as info:
+        Correcao.model_validate_json(_json({"campos": {"cpf": {"valor": int(DIGITOS)}}}))
+    _sem_entrada(str(info.value))
+    with pytest.raises(ValueError, match="valid string") as info:
+        CampoCorrigido.model_validate({"valor": NOME_SINTETICO.split()})
+    _sem_entrada(str(info.value))
