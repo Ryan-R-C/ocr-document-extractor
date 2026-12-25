@@ -39,8 +39,11 @@ Particao = Literal["ajuste", "holdout"]
 QUALIDADES: tuple[Qualidade, ...] = ("foto", "xerox", "print")
 
 
+# hide_input_in_errors: a ValidationError of these models never quotes the values it got
+# (invariant 10). Pydantic reads it from the model validated, so both models need it: the
+# CSV importer and the review import validate ValorGabarito on its own.
 class ValorGabarito(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     valor: str | None = None
     status: Literal["LEGIVEL", "AUSENTE", "ILEGIVEL"] = "LEGIVEL"
@@ -60,7 +63,7 @@ class ValorGabarito(BaseModel):
 
 
 class ItemGabarito(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     arquivo: str
     sha256: str

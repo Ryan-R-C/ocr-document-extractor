@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from avaliacao.gabarito import ManifestoInvalido, ler_manifesto
+from avaliacao.gabarito import ItemGabarito, ManifestoInvalido, ValorGabarito, ler_manifesto
 from tests.conftest import NOME_SINTETICO, cpf_sintetico
 
 CPF = cpf_sintetico(11)
@@ -46,10 +46,14 @@ def _manifesto(tmp_path: Path, linha_invalida: str) -> Path:
     return caminho
 
 
-def _sem_valores(texto: str) -> None:
+def _sem_entrada(texto: str) -> None:
     for segredo in SEGREDOS:
         assert segredo not in texto
     assert "input_value" not in texto
+
+
+def _sem_valores(texto: str) -> None:
+    _sem_entrada(texto)
     assert "Input should" not in texto  # pydantic's message text
 
 
@@ -103,3 +107,16 @@ def test_erro_do_manifesto_nao_carrega_a_validacao_original(tmp_path: Path) -> N
     # Nothing a traceback printer or an error tracker could walk back to.
     assert info.value.__cause__ is None
     assert info.value.__context__ is None
+
+
+def test_modelos_do_gabarito_escondem_a_entrada_nos_erros() -> None:
+    """Second layer: a ValidationError raised elsewhere (CSV importer, review import)
+    does not echo the input either; its message text stays as useful as before."""
+    with pytest.raises(ValueError, match="não pode ter valor") as info:
+        ItemGabarito.model_validate(
+            _item(campos={"nome": {"status": "AUSENTE", "valor": NOME_SINTETICO}})
+        )
+    _sem_entrada(str(info.value))
+    with pytest.raises(ValueError) as info:
+        ValorGabarito.model_validate({"valor": int(DIGITOS)})
+    _sem_entrada(str(info.value))
