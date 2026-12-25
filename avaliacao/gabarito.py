@@ -119,16 +119,18 @@ class ManifestoInvalido(ValueError):
         super().__init__(f"{arquivo}:{linha}: {'; '.join(self.problemas)}")
 
 
-def _nomes_conhecidos() -> frozenset[str]:
-    modelos = {*ItemGabarito.model_fields, *ValorGabarito.model_fields}
+def _nomes_conhecidos(modelos: Iterable[type[BaseModel]]) -> frozenset[str]:
+    nomes = {nome for modelo in modelos for nome in modelo.model_fields}
     campos = {d.nome for definicoes in CAMPOS_POR_SUBTIPO.values() for d in definicoes}
-    return frozenset(modelos | campos)
+    return frozenset(nomes | campos)
 
 
-def _problemas(erro: ValidationError) -> list[str]:
-    """`<path>: <type>` for each error. A path segment the code does not define (a key of
-    `campos`, an unknown key) comes from the line itself and shows as `?`."""
-    conhecidos = _nomes_conhecidos()
+def problemas_de_validacao(erro: ValidationError, *modelos: type[BaseModel]) -> list[str]:
+    """`<path>: <type>` for each error of a validation of `modelos` (the model validated and
+    the models nested in it). A path segment that is neither one of their field names nor a
+    field name of a subtype (a key of `campos`, an unknown key) comes from the input itself
+    and shows as `?`. Never the input value nor pydantic's message text (invariant 10)."""
+    conhecidos = _nomes_conhecidos(modelos)
     problemas: list[str] = []
     for detalhe in erro.errors(include_url=False, include_context=False, include_input=False):
         partes = [str(p) if isinstance(p, int) or p in conhecidos else "?" for p in detalhe["loc"]]
@@ -150,7 +152,7 @@ def ler_manifesto(caminho: Path) -> list[ItemGabarito]:
                 itens.append(ItemGabarito.model_validate_json(linha))
                 continue
             except ValidationError as erro:
-                problemas = _problemas(erro)
+                problemas = problemas_de_validacao(erro, ItemGabarito, ValorGabarito)
             # Raised outside the `except` block, so the ValidationError (which quotes the
             # values) is not even the hidden __context__ of this error.
             raise ManifestoInvalido(caminho.name, numero, problemas)
