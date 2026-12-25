@@ -124,6 +124,13 @@ def _linha_campo_apagado(ca: dict[str, Any]) -> str:
     return linha
 
 
+def _medicao_campo_apagado(ca: dict[str, Any]) -> str:
+    """Measurement-mode hallucinations in the erased field: none read is not 0."""
+    if ca.get("lidas") == 0:
+        return "não medido"
+    return str(ca.get("medicao_alucinacoes", 0))
+
+
 def markdown(relatorio: dict[str, Any]) -> str:
     meta = relatorio["execucao"]
     m = relatorio["metricas"]
@@ -207,7 +214,7 @@ def markdown(relatorio: dict[str, Any]) -> str:
         f"({med['erros_escapados']}/{med['criticos_aprovados']}) |",
         f"| Alucinações em críticos | {med['alucinacoes_criticos']} |",
         f"| Alucinações (todos os campos) | {med['alucinacoes']} |",
-        f"| Alucinações no campo apagado | {m['campo_apagado'].get('medicao_alucinacoes', 0)} |",
+        f"| Alucinações no campo apagado | {_medicao_campo_apagado(m['campo_apagado'])} |",
         *_segundo_leitor(g["segundo_leitor"], m.get("escalada", {}), m["por"]),
         "",
         "## Classificação",

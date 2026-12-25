@@ -130,6 +130,9 @@ def test_campo_apagado_sem_leitura_nao_e_medido(gabarito: Path, tmp_path: Path) 
     assert "não medido" in linha and f"lidas 0 de {n}" in linha
     assert f"NENHUM_DOCUMENTO: {n}" in linha
     assert "0.00%" not in linha
+    # The measurement-mode table, the figure the Phase 1 baseline reads, says so too.
+    assert "| Alucinações no campo apagado | não medido |" in texto
+    assert "| Alucinações no campo apagado | 0 |" not in texto
 
 
 def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path: Path) -> None:
