@@ -108,7 +108,8 @@ def test_avaliador_ponta_a_ponta(gabarito: Path, tmp_path: Path) -> None:
 def test_campo_apagado_sem_leitura_nao_e_medido(gabarito: Path, tmp_path: Path) -> None:
     """Variants the fakes have no recording for are refused with NENHUM_DOCUMENTO before the
     erased field is read: the test did not measure anything, and the report says so."""
-    gabarito = Path(shutil.copytree(gabarito, tmp_path / "copia"))  # não suja o gabarito comum
+    # A copy, so the shared ground truth keeps its recordings.
+    gabarito = Path(shutil.copytree(gabarito, tmp_path / "copia"))
     originais = {i.sha256 for i in ler_manifesto(gabarito / "manifesto.jsonl")}
     for arquivo in (gabarito / "gravacoes").glob("*.json"):
         if arquivo.stem not in originais:
