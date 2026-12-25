@@ -61,12 +61,12 @@ uv run portao --ajuste <ajuste>/relatorio.json [--holdout <holdout>/relatorio.js
 ```
 
 **An invalid manifest line.** Every command that reads the manifest (`particionar`,
-`validar`, `estratificar`, `apagar-campos`, `importar-csv` over an existing `--saida`, and
-`avaliar`) stops with exit code 2 and changes nothing when a line does not validate. The
-message names the file, the line and, for each problem, the field path and the error type,
-never the value: `manifesto.jsonl:2: campos.cpf.valor: string_type`. A key the code does not
-define shows as `?`, and a line that is not UTF-8 (a manifest saved in Latin-1 by a
-spreadsheet) as `json_invalid`.
+`validar`, `estratificar`, `apagar-campos`, `importar-csv` over an existing `--saida`,
+`revisao importar` and `avaliar`) stops with exit code 2 and changes nothing when a line
+does not validate. The message names the file, the line and, for each problem, the field
+path and the error type, never the value: `manifesto.jsonl:2: campos.cpf.valor: string_type`.
+A key the code does not define shows as `?`, and a line that is not UTF-8 (a manifest saved
+in Latin-1 by a spreadsheet) as `json_invalid`.
 
 ### Rascunho do relatório do Portão 2+3
 

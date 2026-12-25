@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from app.armazenamento.repositorio import Repositorio
 from app.schemas.campos import campos_do_subtipo
 from avaliacao.gabarito import (
     ItemGabarito,
+    ManifestoInvalido,
     Particao,
     Qualidade,
     ValorGabarito,
@@ -264,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
     except ErroRevisao as erro:
         print(f"erro: {erro}")
         return 1
+    except ManifestoInvalido as erro:
+        # Same as every command that reads the manifest: exit 2, nothing written, no value.
+        print(f"erro: {erro}", file=sys.stderr)
+        return 2
     print(f"caso importado: {item.arquivo} (partição {item.particao})")
     return 0
 
