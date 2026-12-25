@@ -158,7 +158,7 @@ def main_gabarito(argv: list[str] | None = None) -> int:
     p.add_argument("--manifesto", type=Path, required=True)
     p.add_argument("--fracao", type=float, default=FRACAO_HOLDOUT)
 
-    p = sub.add_parser("validar", help="confere arquivos e hashes do manifesto")
+    p = sub.add_parser("validar", help="confere arquivos, hashes e conteúdo do manifesto")
     p.add_argument("--manifesto", type=Path, required=True)
 
     p = sub.add_parser("estratificar", help="relatório subtipo × UF × qualidade")
@@ -193,6 +193,7 @@ def _executar_gabarito(args: argparse.Namespace) -> int:
         escrever_manifesto,
         ler_manifesto,
         verificar_arquivos,
+        verificar_conteudo,
     )
     from avaliacao.importador import csv_de_origem, importar_csv, mesclar_com_anterior
     from avaliacao.particao import atribuir_particoes
@@ -293,7 +294,8 @@ def _executar_gabarito(args: argparse.Namespace) -> int:
         holdout = sum(1 for i in itens if i.particao == "holdout")
         print(f"{len(itens)} itens · holdout {holdout} · ajuste {len(itens) - holdout}")
     elif args.comando == "validar":
-        problemas = verificar_arquivos(args.manifesto.parent, ler_manifesto(args.manifesto))
+        itens = ler_manifesto(args.manifesto)
+        problemas = verificar_arquivos(args.manifesto.parent, itens) + verificar_conteudo(itens)
         for problema in problemas:
             print(problema)
         print("ok" if not problemas else f"{len(problemas)} problemas")
