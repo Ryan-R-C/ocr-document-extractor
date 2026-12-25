@@ -136,7 +136,9 @@ def _problemas(erro: ValidationError) -> list[str]:
 
 def ler_manifesto(caminho: Path) -> list[ItemGabarito]:
     itens: list[ItemGabarito] = []
-    with caminho.open(encoding="utf-8") as arquivo:
+    # Bytes, decoded by pydantic: a line that is not UTF-8 is one more invalid line
+    # (json_invalid), with its number, instead of a UnicodeDecodeError from the buffer.
+    with caminho.open("rb") as arquivo:
         for numero, linha in enumerate(arquivo, start=1):
             if not linha.strip():
                 continue

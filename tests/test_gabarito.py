@@ -120,3 +120,15 @@ def test_modelos_do_gabarito_escondem_a_entrada_nos_erros() -> None:
     with pytest.raises(ValueError) as info:
         ValorGabarito.model_validate({"valor": int(DIGITOS)})
     _sem_entrada(str(info.value))
+
+
+def test_linha_fora_de_utf8_e_linha_invalida(tmp_path: Path) -> None:
+    """A manifest saved by a spreadsheet in Latin-1: the error names the line, like any
+    other invalid line, and callers handle one error type."""
+    caminho = _manifesto(tmp_path, "")
+    linha = json.dumps(_item(campos={"nome": {"valor": "ZILÃVO PERENU"}}), ensure_ascii=False)
+    with caminho.open("ab") as arquivo:
+        arquivo.write(linha.encode("latin-1") + b"\n")
+    with pytest.raises(ManifestoInvalido) as info:
+        ler_manifesto(caminho)
+    assert str(info.value) == "manifesto.jsonl:3: json_invalid"
