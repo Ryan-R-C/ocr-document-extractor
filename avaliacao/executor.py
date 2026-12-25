@@ -99,6 +99,20 @@ async def avaliar(
     agora: datetime | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """Roda a avaliação e grava `relatorio.md` e `relatorio.json`. Devolve (relatório, pasta)."""
+    # The manifest first: a bad one stops the run before any folder, Batch state or OCR
+    # warm-up exists.
+    dir_gabarito = config.gabarito.parent
+    todos = ler_manifesto(config.gabarito)
+    sem_particao = [i.arquivo for i in todos if i.particao is None]
+    if sem_particao:
+        raise ValueError(
+            f"{len(sem_particao)} itens sem partição; rode `gabarito particionar` antes"
+        )
+    itens = [i for i in todos if i.particao == particao and i.variante_de is None]
+    for item in itens:
+        if sha256_arquivo(dir_gabarito / item.arquivo) != item.sha256:
+            raise ValueError(f"{item.arquivo}: sha256 diferente do manifesto")
+
     settings = settings or Settings(**config.settings)
     # Orçamento: nada é criado nem chamado se a estimativa alta já passa do teto.
     com_orcamento = config.orcamento_brl is not None and estimativa.cobra(settings)
@@ -133,18 +147,6 @@ async def avaliar(
         await asyncio.to_thread(aquecer)
     inicio = agora or datetime.now(UTC)
     relogio = time.perf_counter()
-
-    dir_gabarito = config.gabarito.parent
-    todos = ler_manifesto(config.gabarito)
-    sem_particao = [i.arquivo for i in todos if i.particao is None]
-    if sem_particao:
-        raise ValueError(
-            f"{len(sem_particao)} itens sem partição; rode `gabarito particionar` antes"
-        )
-    itens = [i for i in todos if i.particao == particao and i.variante_de is None]
-    for item in itens:
-        if sha256_arquivo(dir_gabarito / item.arquivo) != item.sha256:
-            raise ValueError(f"{item.arquivo}: sha256 diferente do manifesto")
 
     pasta = config.saida / f"{config.nome}-{particao}-{inicio.strftime('%Y%m%dT%H%M%SZ')}"
     pasta.mkdir(parents=True, exist_ok=True)
