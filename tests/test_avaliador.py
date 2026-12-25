@@ -11,9 +11,11 @@ import pytest
 
 from app.api.contrato import UF, StatusLeitura, Subtipo
 from app.config import Settings
+from app.core.pipeline import ResultadoPipeline
 from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import CampoGravado, PalavraGravada
-from avaliacao import campo_apagado, estratificacao, metricas, sintetico
+from app.providers.interfaces import Caixa
+from avaliacao import campo_apagado, estratificacao, executor, metricas, sintetico
 from avaliacao.cli import main_avaliar, main_gabarito
 from avaliacao.executor import ConfigAvaliacao, ModoNaoImplementado, avaliar
 from avaliacao.gabarito import ItemGabarito, escrever_manifesto, ler_manifesto
@@ -86,8 +88,14 @@ def test_avaliador_ponta_a_ponta(gabarito: Path, tmp_path: Path) -> None:
     origens = [i.origem for i in itens]
     if "sintetico:alucina_ausente" in origens:
         assert geral["alucinacoes"] >= 1
-    # Variantes sem gravação viram 422 NENHUM_DOCUMENTO: sem valor, sem alucinação.
-    assert m["campo_apagado"]["alucinacoes"] == 0
+    # The synthetic ground truth records a correct reader for every variant, so each erased
+    # field is read and none hallucinates. Blurred, the critical field is ILEGIVEL (422 after
+    # the read); filled, it is AUSENTE: review, or 422 LADO_SEM_DADOS when it was the only
+    # critical field on the side. No variant is approved.
+    ca = m["campo_apagado"]
+    assert ca["variantes"] == ca["campos_apagados"] == execucao["variantes"]
+    assert set(ca["desfechos"]) == {"REVISAO", "RECUSADO"}
+    assert ca["alucinacoes"] == 0
 
 
 def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path: Path) -> None:
@@ -107,38 +115,177 @@ def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path:
     for variante in previa.itens:
         original = next(i for i in itens if i.arquivo == variante.variante_de)
         gravacao = gravacoes.carregar(gabarito / "gravacoes", original.sha256)
-        assert gravacao and gravacao.leitura_visual and variante.campo_apagado
-        campos = dict(gravacao.leitura_visual.campos)
-        campos[variante.campo_apagado] = CampoGravado(
+        assert gravacao and gravacao.leitura_texto and variante.campo_apagado
+        inventado = CampoGravado(
             status=StatusLeitura.LEGIVEL,
             texto_literal=original.campos[variante.campo_apagado].valor or "",
         )
-        lv = gravacao.leitura_visual.model_copy(update={"campos": campos})
-        # O OCR da variante não vê o que foi apagado: tira as palavras dentro da caixa.
-        caixa = original.campos[variante.campo_apagado].caixa
-        assert caixa and gravacao.leitura_texto
-        x, y, w, h = caixa
-
-        def dentro(p: PalavraGravada) -> bool:
-            cx, cy = p.caixa[0] + p.caixa[2] / 2, p.caixa[1] + p.caixa[3] / 2
-            return x <= cx <= x + w and y <= cy <= y + h
-
-        lt = gravacao.leitura_texto.model_copy(
-            update={"palavras": [p for p in gravacao.leitura_texto.palavras if not dentro(p)]}
+        # The variant's OCR does not see what was erased (decision 114); the VLM, and its
+        # re-read, still "read" the original value.
+        da_variante = campo_apagado.gravacao_da_variante(
+            gravacao, previa.apagamentos[variante.arquivo], inventado
         )
-        assert len(lt.palavras) < len(gravacao.leitura_texto.palavras)
-        gravacoes.salvar(
-            gabarito / "gravacoes",
-            variante.sha256,
-            gravacao.model_copy(update={"leitura_visual": lv, "leitura_texto": lt}),
-        )
+        assert da_variante.leitura_texto is not None
+        assert len(da_variante.leitura_texto.palavras) < len(gravacao.leitura_texto.palavras)
+        gravacoes.salvar(gabarito / "gravacoes", variante.sha256, da_variante)
 
     config.campo_apagado.metodos = ["borrar"]
     relatorio, _ = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
     ca = relatorio["metricas"]["campo_apagado"]
-    assert ca["alucinacoes"] >= len(previa.itens)
+    # Only the variants recorded above hallucinate.
+    assert ca["alucinacoes"] == len(previa.itens)
     # O OCR não ancora o campo apagado: a alucinação do VLM nunca chega a APROVADO.
     assert ca["alucinacoes_em_aprovados"] == 0
+
+
+def _sem_tempos(valor: object) -> object:
+    """The report without measured times, which change from one run to the next."""
+    if isinstance(valor, dict):
+        return {
+            k: _sem_tempos(v)
+            for k, v in valor.items()
+            if k not in {"latencia_ms", "tempos_ms", "duracao_s"}
+        }
+    if isinstance(valor, list):
+        return [_sem_tempos(v) for v in valor]
+    return valor
+
+
+# Report sections that count the erased-field variants on purpose.
+_COM_VARIANTES = {"campo_apagado", "alucinacoes"}
+
+
+def _dos_originais(m: dict) -> object:
+    """The report without what counts the variants on purpose: the erased-field section, the
+    list of hallucinations and the totals "including the erased field", and the measurement
+    mode's hallucination in approved critical fields, whose denominator counts every critical
+    field read. Everything else, the gate's `esteira` figures included, must be the same."""
+    geral = {k: v for k, v in m["geral"].items() if k != "alucinacoes_incluindo_campo_apagado"}
+    confianca = {
+        k: {kk: vv for kk, vv in v.items() if kk != "alucinacao_criticos_aprovados"}
+        if k == "medicao"
+        else v
+        for k, v in m["confianca"].items()
+    }
+    fora = _COM_VARIANTES | {"geral", "confianca"}
+    resto = {k: v for k, v in m.items() if k not in fora}
+    return _sem_tempos({"geral": geral, "confianca": confianca, **resto})
+
+
+def test_avaliador_le_o_campo_apagado_das_variantes_do_sintetico(
+    gabarito: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vistos: list[metricas.Registros] = []
+    registrar = metricas.registrar
+
+    def espiar(
+        registros: metricas.Registros, item: ItemGabarito, resultado: ResultadoPipeline
+    ) -> None:
+        registrar(registros, item, resultado)
+        if not vistos:
+            vistos.append(registros)
+
+    monkeypatch.setattr(metricas, "registrar", espiar)
+    config = _config(gabarito, tmp_path / "com")
+    relatorio, _ = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+    monkeypatch.undo()
+    [registros] = vistos
+
+    variantes = [d for d in registros.documentos if d.variante]
+    assert len(variantes) == relatorio["execucao"]["variantes"] > 0
+    # Every variant reaches the read: none is refused for want of a document.
+    assert [d.id for d in variantes if "NENHUM_DOCUMENTO" in d.motivos] == []
+    # Every erased field is read by the VLM, as a correct reader reads it.
+    apagados = [c for c in registros.campos if c.campo_apagado]
+    assert len(apagados) == len(variantes)
+    assert {c.esperado_status for c in apagados} == {"ILEGIVEL", "AUSENTE"}
+    assert [c.id for c in apagados if c.status_vlm != c.esperado_status] == []
+    ca = relatorio["metricas"]["campo_apagado"]
+    assert ca["campos_apagados"] == len(apagados)
+    assert ca["alucinacoes"] == 0 and ca["medicao_alucinacoes"] == 0
+
+    # The originals are measured exactly as in a run without the erased-field test.
+    sem = _config(gabarito, tmp_path / "sem")
+    sem.campo_apagado.ativo = False
+    sem_variantes, _ = asyncio.run(avaliar(sem, "ajuste", settings=_settings(sem)))
+    assert sem_variantes["execucao"]["variantes"] == 0
+    assert _dos_originais(relatorio["metricas"]) == _dos_originais(sem_variantes["metricas"])
+
+
+def test_gravacao_da_variante_tira_do_ocr_o_que_foi_apagado() -> None:
+    def palavra(i: int, texto: str, caixa: tuple[int, int, int, int]) -> PalavraGravada:
+        return PalavraGravada(id=i, texto=texto, caixa=caixa)
+
+    original = gravacoes.Gravacao(
+        leitura_visual=gravacoes.LeituraVisualGravada(
+            subtipo=Subtipo.CPF_CARTAO,
+            campos={
+                "cpf": CampoGravado(
+                    status=StatusLeitura.LEGIVEL, rotulo_visto="CPF", texto_literal="X1"
+                ),
+                "nome": CampoGravado(status=StatusLeitura.LEGIVEL, texto_literal="X2"),
+            },
+            tokens_entrada=10,
+        ),
+        leitura_texto=gravacoes.LeituraTextoGravada(
+            palavras=[
+                palavra(0, "CPF", (0, 0, 10, 10)),
+                palavra(1, "dentro", (100, 100, 20, 10)),  # centre (110, 105)
+                palavra(2, "borda", (90, 95, 20, 10)),  # centre (100, 100): on the corner
+                palavra(3, "fora", (195, 100, 20, 10)),  # centre (205, 105): just outside
+                palavra(4, "X2", (0, 300, 20, 10)),
+            ],
+            latencia_ms=5.0,
+        ),
+        caixas={"cpf": (100, 100, 100, 20)},
+        releituras={
+            "cpf": gravacoes.ReleituraGravada(
+                status=StatusLeitura.LEGIVEL,
+                texto_literal="X1",
+                modelo="escalada",
+                tokens_entrada=7,
+            )
+        },
+    )
+    assert original.leitura_visual is not None and original.leitura_texto is not None
+    caixa = Caixa(100, 100, 100, 20)
+
+    borrada = campo_apagado.gravacao_da_variante(
+        original, campo_apagado.Apagamento("cpf", "borrar", caixa)
+    )
+    assert borrada.leitura_texto is not None and borrada.leitura_visual is not None
+    assert [(p.id, p.texto) for p in borrada.leitura_texto.palavras] == [
+        (0, "CPF"),
+        (1, "fora"),
+        (2, "X2"),
+    ]
+    assert borrada.leitura_texto.latencia_ms == 5.0
+    ilegivel = CampoGravado(status=StatusLeitura.ILEGIVEL, rotulo_visto="CPF")
+    assert borrada.leitura_visual.campos["cpf"] == ilegivel
+    assert borrada.leitura_visual.campos["nome"] == original.leitura_visual.campos["nome"]
+    assert borrada.leitura_visual.tokens_entrada == 10
+    # The targeted re-read crops the same erased image: same read, same cost.
+    assert borrada.releituras["cpf"] == gravacoes.ReleituraGravada(
+        status=StatusLeitura.ILEGIVEL, rotulo_visto="CPF", modelo="escalada", tokens_entrada=7
+    )
+    assert borrada.caixas == original.caixas
+
+    apagada = campo_apagado.gravacao_da_variante(
+        original, campo_apagado.Apagamento("cpf", "apagar", caixa)
+    )
+    assert apagada.leitura_visual is not None
+    assert apagada.leitura_visual.campos["cpf"] == CampoGravado(
+        status=StatusLeitura.AUSENTE, rotulo_visto="CPF"
+    )
+    # Without a recorded re-read the erased field still gets one, with no cost.
+    sem_releitura = original.model_copy(update={"releituras": {}})
+    nome = campo_apagado.gravacao_da_variante(
+        sem_releitura, campo_apagado.Apagamento("nome", "apagar", Caixa(0, 300, 20, 10))
+    )
+    assert nome.releituras == {"nome": gravacoes.ReleituraGravada(status=StatusLeitura.AUSENTE)}
+    # The original recording is left as it was.
+    assert original.leitura_visual.campos["cpf"].status is StatusLeitura.LEGIVEL
+    assert len(original.leitura_texto.palavras) == 5
 
 
 def test_variantes_sao_deterministicas_e_nao_tocam_originais(
@@ -286,6 +433,49 @@ def test_manifesto_sem_particao_e_recusado(gabarito: Path, tmp_path: Path) -> No
     config.gabarito = manifesto
     with pytest.raises(ValueError, match="sem partição"):
         asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+
+
+@pytest.mark.parametrize("modo", ["padrao", "batch"])
+@pytest.mark.parametrize(
+    ("defeito", "mensagem"),
+    [
+        ("linha_invalida", r"\.jsonl:\d+: "),
+        ("sem_particao", "sem partição"),
+        ("sha256", "sha256 diferente do manifesto"),
+    ],
+)
+def test_manifesto_conferido_antes_de_montar_a_esteira(
+    gabarito: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    modo: str,
+    defeito: str,
+    mensagem: str,
+) -> None:
+    """A bad manifest stops the run before anything is built: no Batch state folder, no
+    OCR warm-up, no run folder."""
+
+    def proibido(*_: object, **__: object) -> None:
+        raise AssertionError("esteira montada antes de conferir o manifesto")
+
+    monkeypatch.setattr(executor, "criar_esteira", proibido)
+    monkeypatch.setattr(executor, "criar_dependencias_batch", proibido)
+    itens = ler_manifesto(gabarito / "manifesto.jsonl")
+    manifesto = gabarito / f"defeito-{defeito}-{modo}.jsonl"
+    if defeito == "sem_particao":
+        itens = [i.model_copy(update={"particao": None}) for i in itens]
+    if defeito == "sha256":
+        primeiro = next(n for n, i in enumerate(itens) if i.particao == "ajuste")
+        itens[primeiro] = itens[primeiro].model_copy(update={"sha256": "0" * 64})
+    escrever_manifesto(manifesto, itens)
+    if defeito == "linha_invalida":
+        with manifesto.open("a", encoding="utf-8") as arquivo:
+            arquivo.write('{"arquivo": "x.png"}\n')
+    config = _config(gabarito, tmp_path / "saida", modo=modo)
+    config.gabarito = manifesto
+    with pytest.raises(ValueError, match=mensagem):
+        asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+    assert not (tmp_path / "saida").exists()
 
 
 # --- Partição -----------------------------------------------------------------------------

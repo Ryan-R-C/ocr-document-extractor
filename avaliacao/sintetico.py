@@ -46,10 +46,12 @@ nenhuma semente do Python controla.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import io
 import random
+import tempfile
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -68,13 +70,14 @@ from app.providers.fake.gravacoes import (
     PalavraGravada,
     ReleituraGravada,
 )
-from app.providers.interfaces import QualidadeCaptura
+from app.providers.interfaces import Caixa, QualidadeCaptura
 from app.regras import digitos
 from app.regras.base import idade, somar_anos
 from app.regras.conjuntos.cin import prazo_cin
 from app.regras.conjuntos.cnh import LEI_14071_VIGENCIA, teto_antes_de_2021, teto_desde_2021
 from app.schemas.campos import SUBTIPOS_POR_TIPO, DefinicaoCampo, Verificador, campos_do_subtipo
 from app.schemas.normalizacao import TipoValor
+from avaliacao import campo_apagado
 from avaliacao.gabarito import ItemGabarito, Qualidade, ValorGabarito, escrever_manifesto
 from avaliacao.particao import atribuir_particoes
 
@@ -663,13 +666,7 @@ def _borrar(tela: _Tela, campo: str) -> None:
     area = (x - margem, y - margem, x + w + margem, y + h + margem)
     borrado = tela.imagem.crop(area).filter(ImageFilter.GaussianBlur(max(10, h)))
     tela.imagem.paste(borrado, area[:2])
-
-    def dentro(p: PalavraGravada) -> bool:
-        cx, cy = p.caixa[0] + p.caixa[2] / 2, p.caixa[1] + p.caixa[3] / 2
-        return x <= cx <= x + w and y <= cy <= y + h
-
-    restantes = [p for p in tela.palavras if not dentro(p)]
-    tela.palavras = [p.model_copy(update={"id": i}) for i, p in enumerate(restantes)]
+    tela.palavras = campo_apagado.palavras_visiveis(tela.palavras, Caixa(x, y, w, h))
 
 
 def _ruido(tamanho: tuple[int, int], sigma: float, semente: tuple[int, int]) -> Image.Image:
@@ -854,6 +851,7 @@ def gerar(
     saida: Path, quantidade: int = 48, semente: int = 7, fracao_holdout: float = 0.2
 ) -> list[ItemGabarito]:
     """Gera `saida/imagens/*.png`, `saida/manifesto.jsonl` e `saida/gravacoes/*.json`.
+    The recordings also cover the erased-field variants of a default `avaliar` run.
 
     Determinístico: a mesma semente gera os mesmos bytes, em qualquer processo."""
     rng = random.Random(semente)  # noqa: S311 - dados sintéticos, não criptografia
@@ -861,6 +859,7 @@ def gerar(
     dir_gravacoes = saida / "gravacoes"
     dir_imagens.mkdir(parents=True, exist_ok=True)
     itens: list[ItemGabarito] = []
+    gravadas: dict[str, Gravacao] = {}  # by `arquivo`
 
     for indice in range(quantidade):
         posicao = _CICLO[indice % len(_CICLO)]
@@ -932,6 +931,7 @@ def gerar(
             releituras=releituras,
         )
         gravacoes.salvar(dir_gravacoes, sha, gravacao)
+        gravadas[arquivo] = gravacao
         itens.append(
             ItemGabarito(
                 arquivo=arquivo,
@@ -948,4 +948,33 @@ def gerar(
 
     itens = atribuir_particoes(itens, fracao_holdout)
     escrever_manifesto(saida / "manifesto.jsonl", itens)
+    _gravar_variantes(saida, itens, gravadas)
     return itens
+
+
+def _gravar_variantes(
+    saida: Path, itens: list[ItemGabarito], gravadas: dict[str, Gravacao]
+) -> None:
+    """Records a correct reader for every erased-field variant that `avaliar` can generate,
+    so the fakes read the variant instead of refusing it with NENHUM_DOCUMENTO. Same
+    generation as `avaliar`, so the sha256 match; the variant images themselves are thrown
+    away (`avaliar` makes them again). Every critical field is recorded: the fields are taken
+    in hash order, so any `campos_por_item` (and any subset of methods) picks a subset of
+    these variants."""
+    with tempfile.TemporaryDirectory() as temporario:
+        variantes = asyncio.run(
+            campo_apagado.gerar_variantes(
+                itens,
+                saida,
+                Path(temporario),
+                campo_apagado.METODOS,
+                None,
+                None,
+            )
+        )
+    for variante in variantes.itens:
+        assert variante.variante_de is not None
+        gravacao = campo_apagado.gravacao_da_variante(
+            gravadas[variante.variante_de], variantes.apagamentos[variante.arquivo]
+        )
+        gravacoes.salvar(saida / "gravacoes", variante.sha256, gravacao)

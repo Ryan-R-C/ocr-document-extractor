@@ -19,8 +19,9 @@ from typing import Literal, Protocol
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
 
-from app.api.contrato import Subtipo
+from app.api.contrato import StatusLeitura, Subtipo
 from app.core.ancoragem import chave
+from app.providers.fake.gravacoes import CampoGravado, Gravacao, PalavraGravada, ReleituraGravada
 from app.providers.interfaces import Caixa, Imagem, LeitorTexto, Palavra
 from app.schemas.campos import definicao
 from avaliacao.gabarito import ItemGabarito, ValorGabarito
@@ -31,6 +32,8 @@ STATUS_ESPERADO: dict[Metodo, Literal["ILEGIVEL", "AUSENTE"]] = {
     "borrar": "ILEGIVEL",
     "apagar": "AUSENTE",
 }
+# Critical fields erased per item, chosen by hash (the `[campo_apagado]` default of a run).
+CAMPOS_POR_ITEM = 1
 
 
 class LocalizadorDeValor(Protocol):
@@ -92,11 +95,22 @@ def aplicar(imagem: Image.Image, caixa: Caixa, metodo: Metodo, margem: int = 4) 
     return resultado
 
 
+@dataclass(frozen=True)
+class Apagamento:
+    """What a variant erased: the field, the method and the box (image coordinates)."""
+
+    campo: str
+    metodo: Metodo
+    caixa: Caixa
+
+
 @dataclass
 class ResultadoVariantes:
     itens: list[ItemGabarito] = field(default_factory=list)
     pulados_sem_caixa: int = 0
     pulados_formato: int = 0
+    # By the variant's `arquivo`.
+    apagamentos: dict[str, Apagamento] = field(default_factory=dict)
 
 
 def _deduzido(subtipo: Subtipo, nome: str) -> bool:
@@ -119,9 +133,9 @@ async def gerar_variantes(
     itens: Sequence[ItemGabarito],
     dir_gabarito: Path,
     dir_saida: Path,
-    metodos: Sequence[Metodo] = ("borrar", "apagar"),
+    metodos: Sequence[Metodo] = METODOS,
     localizador: LocalizadorDeValor | None = None,
-    campos_por_item: int | None = 1,
+    campos_por_item: int | None = CAMPOS_POR_ITEM,
 ) -> ResultadoVariantes:
     """Gera uma variante por (item, campo crítico escolhido, método). Determinístico:
     os campos de cada item são escolhidos pela ordem do hash (sha256 do item + campo);
@@ -174,7 +188,56 @@ async def gerar_variantes(
                         }
                     )
                 )
+                resultado.apagamentos[destino.name] = Apagamento(nome, metodo, caixa)
     return resultado
+
+
+def palavras_visiveis(palavras: Sequence[PalavraGravada], caixa: Caixa) -> list[PalavraGravada]:
+    """The recorded OCR words still seen once `caixa` is erased: the words whose centre is
+    inside the box are gone, as the real OCR loses them on the erased image (decision 114).
+    The others are renumbered in order."""
+
+    def dentro(p: PalavraGravada) -> bool:
+        cx, cy = p.caixa[0] + p.caixa[2] / 2, p.caixa[1] + p.caixa[3] / 2
+        return caixa.x <= cx <= caixa.x + caixa.largura and caixa.y <= cy <= caixa.y + caixa.altura
+
+    restantes = [p for p in palavras if not dentro(p)]
+    return [p.model_copy(update={"id": i}) for i, p in enumerate(restantes)]
+
+
+def gravacao_da_variante(
+    original: Gravacao, apagamento: Apagamento, leitura: CampoGravado | None = None
+) -> Gravacao:
+    """Fake-provider recording for an erased-field variant, derived from the original's.
+
+    `leitura` is the VLM read of the erased field. By default it is the honest one, what a
+    correct reader returns: `STATUS_ESPERADO` (ILEGIVEL when blurred, AUSENTE when filled),
+    the label still seen (the box covers only the value) and no text. The field's targeted
+    re-read crops the same erased image, so it gets the same read, at the original re-read's
+    cost. The OCR loses the words inside the box (`palavras_visiveis`). Everything else is the
+    original's, which is never changed."""
+    nome = apagamento.campo
+    lv = original.leitura_visual
+    if leitura is None:
+        lido = lv.campos.get(nome) if lv else None
+        leitura = CampoGravado(
+            status=StatusLeitura(STATUS_ESPERADO[apagamento.metodo]),
+            rotulo_visto=lido.rotulo_visto if lido else "",
+        )
+    if lv is not None:
+        lv = lv.model_copy(update={"campos": {**lv.campos, nome: leitura}})
+    custo = original.releituras.get(nome) or ReleituraGravada(status=leitura.status)
+    releitura = custo.model_copy(update=leitura.model_dump())
+    lt = original.leitura_texto
+    if lt is not None:
+        lt = lt.model_copy(update={"palavras": palavras_visiveis(lt.palavras, apagamento.caixa)})
+    return original.model_copy(
+        update={
+            "leitura_visual": lv,
+            "leitura_texto": lt,
+            "releituras": {**original.releituras, nome: releitura},
+        }
+    )
 
 
 def _abrir(caminho: Path) -> Image.Image:

@@ -33,6 +33,7 @@ Uma linha por imagem; `arquivo` é relativo ao diretório do manifesto.
 
 Os nomes de campo são os de `app/schemas/campos.py`; campo fora do subtipo é recusado.
 Campo que não aparece no manifesto não é avaliado.
+`gabarito validar` reports a critical field that is missing (see **What `validar` checks**).
 
 ## Partição holdout
 
@@ -59,6 +60,32 @@ uv run avaliar --config <rodada.toml> --particao ajuste --estimar [--base <relat
 uv run portao --ajuste <ajuste>/relatorio.json [--holdout <holdout>/relatorio.json]
               [--baseline <fase1>/relatorio.json ...] --saida <rascunho.md>
 ```
+
+**An invalid manifest line.** Every command that reads the manifest (`particionar`,
+`validar`, `estratificar`, `apagar-campos`, `importar-csv` over an existing `--saida`,
+`revisao importar` and `avaliar`) stops with exit code 2 and changes nothing when a line
+does not validate. The message names the file, the line and, for each problem, the field
+path and the error type, never the value: `manifesto.jsonl:2: campos.cpf.valor: string_type`.
+A key the code does not define shows as `?`, and a line that is not UTF-8 (a manifest saved
+in Latin-1 by a spreadsheet) as `json_invalid`.
+
+**What `validar` checks.** Once every line validates, `validar` prints each problem on its
+own line, then `ok` or the count (`3 problemas`), and exits with code 1 when there is any:
+
+- each file exists, matches its `sha256` and is not the same image as another item;
+- each critical field of the subtype is in `campos`. A blank critical cell in the CSV drops
+  the field from the manifest, and the evaluator only scores the fields it finds there: a
+  wrong value approved in that field would go uncounted, and the field would leave the
+  denominator of the escaped error. `AUSENTE` and `ILEGIVEL` are answers, not blanks;
+- each `valor` passes the field normaliser. A value it rejects (a date a spreadsheet turned
+  into `5/7/2001`, a CPF read as a number that lost its leading zero, a `?` for a doubtful
+  character) is compared as raw text and, apart from an ISO date, can never equal what
+  the system returns, so an approved document would count it as an escaped error.
+
+The content problems name the file and the field, never the value:
+`cpf/0001.png: campo crítico cpf vazio (preencha o valor, AUSENTE ou ILEGIVEL)` and
+`cpf/0001.png: campo data_nascimento com valor que o normalizador DATA recusa`. `avaliar`
+does not run these checks: run `validar` after each import.
 
 ### Rascunho do relatório do Portão 2+3
 
@@ -155,6 +182,26 @@ qualidade[, particao]`, mais `campo:<nome>` (valor, `AUSENTE` ou `ILEGIVEL`) e, 
 `caixa:<nome>` (`x,y,largura,altura`). Ele nunca altera os originais. Se o gabarito
 existente estiver em outro formato, basta escrever outro leitor para o mesmo manifesto.
 
+**Re-importing a grown batch.** When `--saida` already exists, `importar-csv` merges with it
+(`mesclar_com_anterior` in `avaliacao/importador.py`) instead of starting over, and by
+default it drops nothing: every previous item stays, partition included. A row takes the
+partition of the old imported item with the same image and `arquivo`; failing that, of the
+item with the same image (a renamed file); failing that, of the item with the same `arquivo`
+(a re-scan, reported as `imagem mudou: <arquivo>`, plus `; partição mantida` when it had
+one). A row whose file now holds another image while that file's old item is replaced by no
+row (another row's image saved over it, for example) is reported and not added, and the old
+item keeps its partition. A `particao` in the CSV that differs from the assigned one is
+reported as a problem and ignored, and so is a row whose image old items under other names
+have in different partitions. Items that did not come from a CSV, such as reviewed cases
+(`origem = "revisao:…"`), are kept, and a CSV row with the same image is reported and not
+added. A CSV is known only by its file name, and every delivery names its CSVs after the
+subtype, so old items with no row in this run are only listed: by `arquivo` when their
+`origem` names a CSV read now, as a count otherwise. `--remover-ausentes` drops the ones
+listed by `arquivo` and lists what it removed, but never when the run reports a problem
+(exit code 1), because a row that failed to import is not a removed row. A row removed this
+way that comes back later is a new item and is partitioned again. If the existing manifest
+cannot be read, nothing is written (exit code 2).
+
 ## Teste do campo apagado
 
 Para cada item, um campo crítico com valor (escolhido pelo hash; configurável) é borrado
@@ -162,6 +209,12 @@ Para cada item, um campo crítico com valor (escolhido pelo hash; configurável)
 campo é alucinação. Sem `caixa` no gabarito, o `LocalizadorValorPorOCR` procura o valor
 conferido nas palavras do OCR configurado (PaddleOCR): `--ocr` no comando, ou
 `usar_ocr_sem_caixa = true` na seção `[campo_apagado]` da rodada.
+
+**On the synthetic ground truth.** `uv run gabarito sintetico` also records, for every
+variant that `avaliar` can generate (any `campos_por_item` and methods), what a correct
+reader returns: the erased field `ILEGIVEL` or `AUSENTE`, the OCR without the words inside
+the erased box, everything else as in the original. So `make avaliar` exercises the test
+instead of refusing every variant with `NENHUM_DOCUMENTO`.
 
 ## Casos em revisão viram gabarito
 
@@ -180,3 +233,13 @@ corrigindo `subtipo`, `uf` e `lado` se preciso. `importar` valida, confere o sha
 imagem, copia para `imagens/revisao/`, acrescenta ao manifesto e marca o caso como
 `CONFERIDO` (`--sem-banco` pula essa marcação; `--particao holdout` só com motivo). A pasta
 exportada tem dados pessoais: fica fora do git e é apagada depois da conferência.
+
+**An invalid correction.** `importar` stops with exit code 1 and writes nothing when
+`correcao.json` does not validate. Like an invalid manifest line, the message names, for
+each problem, the field path and the error type, never the value:
+`correcao.json inválido: campos.cpf.valor: string_type`. A key the code does not define
+shows as `?`, also among the fields outside the subtype (`campos fora do subtipo
+CPF_CARTAO: ['?', 'orgao_emissor']`), and a file that is not UTF-8 as `json_invalid`.
+It also stops before writing when the case is no longer in the database (removed by
+`limpeza` after its TTL, or another `DATABASE_URL`); `--sem-banco` imports it without the
+mark.
