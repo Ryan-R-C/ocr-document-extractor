@@ -155,6 +155,26 @@ qualidade[, particao]`, mais `campo:<nome>` (valor, `AUSENTE` ou `ILEGIVEL`) e, 
 `caixa:<nome>` (`x,y,largura,altura`). Ele nunca altera os originais. Se o gabarito
 existente estiver em outro formato, basta escrever outro leitor para o mesmo manifesto.
 
+**Re-importing a grown batch.** When `--saida` already exists, `importar-csv` merges with it
+(`mesclar_com_anterior` in `avaliacao/importador.py`) instead of starting over, and by
+default it drops nothing: every previous item stays, partition included. A row takes the
+partition of the old imported item with the same image and `arquivo`; failing that, of the
+item with the same image (a renamed file); failing that, of the item with the same `arquivo`
+(a re-scan, reported as `imagem mudou: <arquivo>`, plus `; partição mantida` when it had
+one). A row whose file now holds another image while that file's old item is replaced by no
+row (another row's image saved over it, for example) is reported and not added, and the old
+item keeps its partition. A `particao` in the CSV that differs from the assigned one is
+reported as a problem and ignored, and so is a row whose image old items under other names
+have in different partitions. Items that did not come from a CSV, such as reviewed cases
+(`origem = "revisao:…"`), are kept, and a CSV row with the same image is reported and not
+added. A CSV is known only by its file name, and every delivery names its CSVs after the
+subtype, so old items with no row in this run are only listed: by `arquivo` when their
+`origem` names a CSV read now, as a count otherwise. `--remover-ausentes` drops the ones
+listed by `arquivo` and lists what it removed, but never when the run reports a problem
+(exit code 1), because a row that failed to import is not a removed row. A row removed this
+way that comes back later is a new item and is partitioned again. If the existing manifest
+cannot be read, nothing is written (exit code 2).
+
 ## Teste do campo apagado
 
 Para cada item, um campo crítico com valor (escolhido pelo hash; configurável) é borrado
