@@ -45,6 +45,28 @@ def _preencher(pasta: Path, cpf: str) -> None:
     (pasta / "correcao.json").write_text(json.dumps(correcao))
 
 
+def test_caso_fora_do_banco_e_recusado_antes_de_gravar(
+    cliente, gravar, repositorio, objetos, tmp_path
+) -> None:
+    # The case row can be gone (removed by `limpeza` after its TTL, or another database):
+    # the run must stop before copying the image or touching the manifest, not after.
+    cpf, _ = _caso_em_revisao(cliente, gravar)
+    pasta = tmp_path / "r" / exportar(repositorio, objetos, tmp_path / "r")[0]
+    _preencher(pasta, cpf)
+    gabarito = tmp_path / "gabarito"
+    gabarito.mkdir()
+    escrever_manifesto(gabarito / "manifesto.jsonl", [])
+    antes = (gabarito / "manifesto.jsonl").read_bytes()
+    repositorio.apagar_caso(pasta.name)
+    with pytest.raises(ErroRevisao, match="caso não está no banco") as info:
+        importar(pasta, gabarito, repositorio)
+    assert info.value.__context__ is None
+    assert not (gabarito / "imagens").exists()
+    assert (gabarito / "manifesto.jsonl").read_bytes() == antes
+    # Without the database the same correction imports.
+    assert importar(pasta, gabarito, None).origem == f"revisao:{pasta.name}"
+
+
 def test_exportar_e_importar(cliente, gravar, repositorio, objetos, tmp_path) -> None:
     cpf, conteudo = _caso_em_revisao(cliente, gravar)
     destino = tmp_path / "revisao"
@@ -232,9 +254,12 @@ def test_correcao_invalida_nao_expoe_valores(
     cliente, gravar, repositorio, objetos, tmp_path, quebrar: Quebra, problema: str
 ) -> None:
     pasta = _caso_com_correcao(cliente, gravar, repositorio, objetos, tmp_path, 5, quebrar)
+    situacao = cast(CasoRevisao, repositorio.obter_caso(pasta.name)).situacao
     with pytest.raises(ErroRevisao) as info:
-        importar(pasta, tmp_path / "gabarito", None)
+        importar(pasta, tmp_path / "gabarito", repositorio)
     erro = info.value
+    # A refused correction leaves the case as it was in the database too.
+    assert cast(CasoRevisao, repositorio.obter_caso(pasta.name)).situacao == situacao
     _sem_valores(str(erro) + repr(erro) + "".join(traceback.format_exception(erro)))
     assert problema in str(erro)
     # Nothing a traceback printer or an error tracker could walk back to: the pydantic

@@ -245,9 +245,11 @@ def importar(
     itens = ler_manifesto(manifesto) if manifesto.exists() else []
     if any(i.sha256 == sha for i in itens):
         raise ErroRevisao("imagem já está no gabarito")
+    if repositorio is not None and repositorio.obter_caso(correcao.id_caso) is None:
+        raise ErroRevisao("caso não está no banco; use --sem-banco para importar sem marcar")
     relativo = f"imagens/revisao/{correcao.id_caso}{imagens[0].suffix.lower()}"
-    # The item is validated before anything is written: a refused correction leaves no
-    # image behind and the manifest as it was.
+    # The item and the case row are checked before anything is written: a refused
+    # correction leaves no image behind and the manifest as it was.
     item = _item_do_gabarito(
         {
             "arquivo": relativo,

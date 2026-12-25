@@ -234,3 +234,6 @@ each problem, the field path and the error type, never the value:
 `correcao.json inválido: campos.cpf.valor: string_type`. A key the code does not define
 shows as `?`, also among the fields outside the subtype (`campos fora do subtipo
 CPF_CARTAO: ['?', 'orgao_emissor']`), and a file that is not UTF-8 as `json_invalid`.
+It also stops before writing when the case is no longer in the database (removed by
+`limpeza` after its TTL, or another `DATABASE_URL`); `--sem-banco` imports it without the
+mark.
