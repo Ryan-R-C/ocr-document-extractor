@@ -20,22 +20,31 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from app.api.contrato import UF, Lado, Subtipo, TipoDocumento
-from app.schemas.campos import SUBTIPOS_POR_TIPO, campos_do_subtipo, definicao
+from app.schemas.campos import (
+    CAMPOS_POR_SUBTIPO,
+    SUBTIPOS_POR_TIPO,
+    campos_do_subtipo,
+    definicao,
+)
 
 Qualidade = Literal["foto", "xerox", "print"]
 Particao = Literal["ajuste", "holdout"]
 QUALIDADES: tuple[Qualidade, ...] = ("foto", "xerox", "print")
 
 
+# A ValidationError of these models never quotes the values it got (invariant 10):
+# hide_input_in_errors drops the input, and no validator message names a value or a key of
+# `campos`. Pydantic reads the setting from the model validated, so both models need it:
+# the CSV importer and the review import validate ValorGabarito on its own.
 class ValorGabarito(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     valor: str | None = None
     status: Literal["LEGIVEL", "AUSENTE", "ILEGIVEL"] = "LEGIVEL"
@@ -55,7 +64,7 @@ class ValorGabarito(BaseModel):
 
 
 class ItemGabarito(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     arquivo: str
     sha256: str
@@ -77,7 +86,8 @@ class ItemGabarito(BaseModel):
             raise ValueError(f"subtipo {self.subtipo} não pertence a {self.tipo_documento}")
         desconhecidos = [n for n in self.campos if definicao(self.subtipo, n) is None]
         if desconhecidos:
-            raise ValueError(f"campos fora do subtipo {self.subtipo}: {desconhecidos}")
+            # Counted, not listed: a key of `campos` is data too.
+            raise ValueError(f"{len(desconhecidos)} campos fora do subtipo {self.subtipo}")
         return self
 
     @property
@@ -96,16 +106,53 @@ def sha256_arquivo(caminho: Path) -> str:
     return h.hexdigest()
 
 
+class ManifestoInvalido(ValueError):
+    """A manifest line that does not validate. The message names the file, the line and,
+    for each problem, the field path and the pydantic error type; never the input value
+    nor pydantic's message text, which can quote it (invariant 10)."""
+
+    def __init__(self, arquivo: str, linha: int, problemas: Sequence[str]) -> None:
+        self.arquivo = arquivo
+        self.linha = linha
+        self.problemas = tuple(problemas)
+        super().__init__(f"{arquivo}:{linha}: {'; '.join(self.problemas)}")
+
+
+def _nomes_conhecidos() -> frozenset[str]:
+    modelos = {*ItemGabarito.model_fields, *ValorGabarito.model_fields}
+    campos = {d.nome for definicoes in CAMPOS_POR_SUBTIPO.values() for d in definicoes}
+    return frozenset(modelos | campos)
+
+
+def _problemas(erro: ValidationError) -> list[str]:
+    """`<path>: <type>` for each error. A path segment the code does not define (a key of
+    `campos`, an unknown key) comes from the line itself and shows as `?`."""
+    conhecidos = _nomes_conhecidos()
+    problemas: list[str] = []
+    for detalhe in erro.errors(include_url=False, include_context=False, include_input=False):
+        partes = [str(p) if isinstance(p, int) or p in conhecidos else "?" for p in detalhe["loc"]]
+        local = ".".join(partes)
+        problemas.append(f"{local}: {detalhe['type']}" if local else detalhe["type"])
+    return list(dict.fromkeys(problemas))
+
+
 def ler_manifesto(caminho: Path) -> list[ItemGabarito]:
     itens: list[ItemGabarito] = []
-    with caminho.open(encoding="utf-8") as arquivo:
+    # Bytes, decoded by pydantic: a line that is not UTF-8 is one more invalid line
+    # (json_invalid), with its number, instead of a UnicodeDecodeError from the buffer.
+    with caminho.open("rb") as arquivo:
         for numero, linha in enumerate(arquivo, start=1):
-            if not linha.strip():
+            # Decoded only to test for blank: bytes.strip() keeps Unicode spaces (NBSP).
+            if not linha.decode("utf-8", "replace").strip():
                 continue
             try:
                 itens.append(ItemGabarito.model_validate_json(linha))
-            except ValueError as erro:
-                raise ValueError(f"{caminho.name}:{numero}: {erro}") from None
+                continue
+            except ValidationError as erro:
+                problemas = _problemas(erro)
+            # Raised outside the `except` block, so the ValidationError (which quotes the
+            # values) is not even the hidden __context__ of this error.
+            raise ManifestoInvalido(caminho.name, numero, problemas)
     return itens
 
 

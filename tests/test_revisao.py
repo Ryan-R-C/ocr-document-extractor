@@ -9,7 +9,7 @@ import pytest
 
 from app.armazenamento.modelos import CasoRevisao
 from avaliacao.gabarito import ler_manifesto
-from avaliacao.revisao import ErroRevisao, exportar, importar
+from avaliacao.revisao import ErroRevisao, exportar, importar, main
 from tests.conftest import b64, cpf_sintetico, gravacao_cpf_em_revisao, imagem_png
 
 
@@ -90,3 +90,28 @@ def test_importar_confere_a_imagem_do_caso(cliente, gravar, repositorio, objetos
     (pasta / "imagem_recebida.png").write_bytes(imagem_png(999))
     with pytest.raises(ErroRevisao, match="sha256"):
         importar(pasta, tmp_path / "gabarito", None)
+
+
+def test_cli_importar_recusa_manifesto_invalido_sem_valores(
+    cliente, gravar, repositorio, objetos, settings, tmp_path, monkeypatch, capsys
+) -> None:
+    cpf, _ = _caso_em_revisao(cliente, gravar, 4)
+    pasta = tmp_path / "r" / exportar(repositorio, objetos, tmp_path / "r")[0]
+    _preencher(pasta, cpf)
+    gabarito = tmp_path / "gabarito"
+    gabarito.mkdir()
+    manifesto = gabarito / "manifesto.jsonl"
+    # Missing fields: pydantic would echo the whole line, CPF included.
+    outro_cpf = cpf_sintetico(41)
+    conteudo = f'{{"arquivo": "x.png", "campos": {{"cpf": {{"valor": "{outro_cpf}"}}}}}}\n'
+    manifesto.write_text(conteudo, encoding="utf-8")
+    monkeypatch.setattr("app.config.obter_settings", lambda: settings)
+    capsys.readouterr()
+    argv = ["importar", "--caso", str(pasta), "--gabarito", str(gabarito), "--sem-banco"]
+    # 2, like every command that reads the manifest: bad input, nothing done.
+    assert main(argv) == 2
+    saida = capsys.readouterr()
+    assert outro_cpf not in saida.out + saida.err and cpf not in saida.out + saida.err
+    assert "manifesto.jsonl:1: sha256: missing;" in saida.err
+    assert manifesto.read_text(encoding="utf-8") == conteudo
+    assert [c.name for c in gabarito.iterdir()] == ["manifesto.jsonl"]  # no image copied

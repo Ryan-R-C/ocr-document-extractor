@@ -13,7 +13,7 @@ from app.api.contrato import UF, StatusLeitura, Subtipo
 from app.config import Settings
 from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import CampoGravado, PalavraGravada
-from avaliacao import campo_apagado, estratificacao, metricas, sintetico
+from avaliacao import campo_apagado, estratificacao, executor, metricas, sintetico
 from avaliacao.cli import main_avaliar, main_gabarito
 from avaliacao.executor import ConfigAvaliacao, ModoNaoImplementado, avaliar
 from avaliacao.gabarito import ItemGabarito, escrever_manifesto, ler_manifesto
@@ -286,6 +286,49 @@ def test_manifesto_sem_particao_e_recusado(gabarito: Path, tmp_path: Path) -> No
     config.gabarito = manifesto
     with pytest.raises(ValueError, match="sem partição"):
         asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+
+
+@pytest.mark.parametrize("modo", ["padrao", "batch"])
+@pytest.mark.parametrize(
+    ("defeito", "mensagem"),
+    [
+        ("linha_invalida", r"\.jsonl:\d+: "),
+        ("sem_particao", "sem partição"),
+        ("sha256", "sha256 diferente do manifesto"),
+    ],
+)
+def test_manifesto_conferido_antes_de_montar_a_esteira(
+    gabarito: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    modo: str,
+    defeito: str,
+    mensagem: str,
+) -> None:
+    """A bad manifest stops the run before anything is built: no Batch state folder, no
+    OCR warm-up, no run folder."""
+
+    def proibido(*_: object, **__: object) -> None:
+        raise AssertionError("esteira montada antes de conferir o manifesto")
+
+    monkeypatch.setattr(executor, "criar_esteira", proibido)
+    monkeypatch.setattr(executor, "criar_dependencias_batch", proibido)
+    itens = ler_manifesto(gabarito / "manifesto.jsonl")
+    manifesto = gabarito / f"defeito-{defeito}-{modo}.jsonl"
+    if defeito == "sem_particao":
+        itens = [i.model_copy(update={"particao": None}) for i in itens]
+    if defeito == "sha256":
+        primeiro = next(n for n, i in enumerate(itens) if i.particao == "ajuste")
+        itens[primeiro] = itens[primeiro].model_copy(update={"sha256": "0" * 64})
+    escrever_manifesto(manifesto, itens)
+    if defeito == "linha_invalida":
+        with manifesto.open("a", encoding="utf-8") as arquivo:
+            arquivo.write('{"arquivo": "x.png"}\n')
+    config = _config(gabarito, tmp_path / "saida", modo=modo)
+    config.gabarito = manifesto
+    with pytest.raises(ValueError, match=mensagem):
+        asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+    assert not (tmp_path / "saida").exists()
 
 
 # --- Partição -----------------------------------------------------------------------------

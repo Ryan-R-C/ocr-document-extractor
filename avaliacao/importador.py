@@ -38,11 +38,21 @@ class Mesclagem(NamedTuple):
     which the row keeps (None when it had none)."""
 
 
+def _caixa(texto: str | None) -> tuple[int, ...] | None:
+    if not (texto and texto.strip()):
+        return None
+    try:
+        return tuple(int(v) for v in texto.split(","))
+    except ValueError:
+        pass  # int() quotes the cell, which may hold a value typed in the wrong column
+    raise ValueError("caixa inválida (use x,y,largura,altura)")
+
+
 def _valor(texto: str, caixa: str | None) -> ValorGabarito | None:
     texto = texto.strip()
     if not texto:
         return None
-    caixa_t = tuple(int(v) for v in caixa.split(",")) if caixa and caixa.strip() else None
+    caixa_t = _caixa(caixa)
     if texto.upper() in {"AUSENTE", "ILEGIVEL"}:
         return ValorGabarito.model_validate({"status": texto.upper()})
     return ValorGabarito.model_validate({"valor": texto, "caixa": caixa_t})
