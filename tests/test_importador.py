@@ -678,3 +678,24 @@ def test_manifesto_ilegivel_nao_e_sobrescrito(
     assert "importado.jsonl:1: sha256: missing;" in saida.err
     assert "nada gravado" in saida.err
     assert cpf not in saida.out + saida.err
+
+
+def test_caixa_invalida_nao_expoe_a_celula(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A value typed in a box column (a shifted column, say) is not echoed by the error."""
+    imagens = tmp_path / "imagens"
+    imagens.mkdir()
+    Image.new("RGB", (40, 30), "white").save(imagens / "a.png")
+    cpf = sintetico.gerar_cpf(random.Random(17))
+    caminho_csv = tmp_path / "lote.csv"
+    caminho_csv.write_text(
+        "arquivo;tipo_documento;subtipo;uf;lado;qualidade;campo:cpf;caixa:cpf\n"
+        f"a.png;CPF;CPF_CARTAO;SP;FRENTE;foto;{cpf};{cpf}\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert _importar(caminho_csv, imagens, tmp_path / "manifesto.jsonl") == 1
+    saida = capsys.readouterr()
+    assert cpf not in saida.out + saida.err
+    assert "linha 2: ValueError: caixa inválida (use x,y,largura,altura)" in saida.out
