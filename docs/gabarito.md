@@ -33,6 +33,7 @@ Uma linha por imagem; `arquivo` é relativo ao diretório do manifesto.
 
 Os nomes de campo são os de `app/schemas/campos.py`; campo fora do subtipo é recusado.
 Campo que não aparece no manifesto não é avaliado.
+`gabarito validar` reports a critical field that is missing (see **What `validar` checks**).
 
 ## Partição holdout
 
@@ -78,8 +79,8 @@ own line, then `ok` or the count (`3 problemas`), and exits with code 1 when the
   denominator of the escaped error. `AUSENTE` and `ILEGIVEL` are answers, not blanks;
 - each `valor` passes the field normaliser. A value it rejects (a date a spreadsheet turned
   into `5/7/2001`, a CPF read as a number that lost its leading zero, a `?` for a doubtful
-  character) can never equal what the system returns, so an approved document would count
-  it as an escaped error.
+  character) is compared as raw text and, apart from an ISO date, can never equal what
+  the system returns, so an approved document would count it as an escaped error.
 
 The content problems name the file and the field, never the value:
 `cpf/0001.png: campo crítico cpf vazio (preencha o valor, AUSENTE ou ILEGIVEL)` and
