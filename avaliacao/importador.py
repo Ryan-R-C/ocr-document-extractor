@@ -19,7 +19,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import NamedTuple
 
-from avaliacao.gabarito import ItemGabarito, ValorGabarito, sha256_arquivo
+from avaliacao.gabarito import ItemGabarito, Particao, ValorGabarito, sha256_arquivo
 
 _FIXAS = ("arquivo", "tipo_documento", "subtipo", "uf", "lado", "qualidade")
 ORIGEM_IMPORTADO = "importado:"
@@ -33,8 +33,9 @@ class Mesclagem(NamedTuple):
     replaced, removed because the caller asked for it (`remover_ausentes`)."""
     sem_linha: list[str]
     """The same items, kept: without `remover_ausentes`, or because the run had problems."""
-    imagens_mudaram: list[str]
-    """`arquivo` of each row whose image changed (a re-scan); it keeps the old partition."""
+    imagens_mudaram: list[tuple[str, Particao | None]]
+    """`arquivo` of each row whose image changed (a re-scan), with the old item's partition,
+    which the row keeps (None when it had none)."""
 
 
 def _valor(texto: str, caixa: str | None) -> ValorGabarito | None:
@@ -234,7 +235,11 @@ def mesclar_com_anterior(
                 n = casados.pop(r)
                 if substituidos.get(n) == r:
                     del substituidos[n]
-    mudaram = [novos[r].arquivo for r in sorted(redigitalizadas) if r not in recusados]
+    mudaram = [
+        (novos[r].arquivo, anteriores[casados[r]].particao)
+        for r in sorted(redigitalizadas)
+        if r not in recusados
+    ]
 
     itens: list[ItemGabarito] = []
     for r, novo in enumerate(novos):

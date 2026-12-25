@@ -60,6 +60,18 @@ def _importar(csv_: Path, imagens: Path, saida: Path, *extra: str) -> int:
     )  # fmt: skip
 
 
+def _mudar_um_pixel(caminho: Path) -> None:
+    """Saves the image again with one pixel changed, as a re-scan would change its bytes."""
+    antes = sha256_arquivo(caminho)
+    with Image.open(caminho) as original:
+        imagem = original.convert("RGB")
+    pixel = imagem.getpixel((0, 0))
+    assert isinstance(pixel, tuple)
+    imagem.putpixel((0, 0), tuple(255 - c for c in pixel))
+    imagem.save(caminho)
+    assert sha256_arquivo(caminho) != antes
+
+
 def _gabarito_particionado(tmp_path: Path, quantidade: int) -> tuple[Path, list[ItemGabarito]]:
     """Synthetic images, one CSV (`gabarito.csv`) imported and partitioned."""
     dir_gabarito = tmp_path / "gabarito"
@@ -341,13 +353,7 @@ def test_imagem_digitalizada_de_novo_mantem_a_particao(
     # The image is saved again with one pixel changed; the CSV stays as it is.
     redigitalizada = todos[4]
     caminho = manifesto.parent / redigitalizada.arquivo
-    with Image.open(caminho) as original:
-        imagem = original.convert("RGB")
-    pixel = imagem.getpixel((0, 0))
-    assert isinstance(pixel, tuple)
-    imagem.putpixel((0, 0), tuple(255 - c for c in pixel))
-    imagem.save(caminho)
-    assert sha256_arquivo(caminho) != redigitalizada.sha256
+    _mudar_um_pixel(caminho)
 
     capsys.readouterr()
     codigo = _importar(tmp_path / "gabarito.csv", manifesto.parent, manifesto, "--remover-ausentes")
@@ -360,6 +366,22 @@ def test_imagem_digitalizada_de_novo_mantem_a_particao(
     assert "saíram do manifesto" not in saida
     assert f"imagem mudou: {redigitalizada.arquivo}; partição mantida" in saida.splitlines()
     assert main_gabarito(["validar", "--manifesto", str(manifesto)]) == 0
+
+
+def test_imagem_digitalizada_de_novo_sem_particao_nao_diz_que_a_manteve(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=4)
+    manifesto = dir_gabarito / "importado.jsonl"
+    _escrever_csv(tmp_path / "gabarito.csv", todos)
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0  # no partition
+    _mudar_um_pixel(dir_gabarito / todos[1].arquivo)
+    capsys.readouterr()
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0
+    linhas = capsys.readouterr().out.splitlines()
+    assert f"imagem mudou: {todos[1].arquivo}" in linhas
+    assert not [linha for linha in linhas if "partição mantida" in linha]
 
 
 def test_arquivo_com_a_imagem_de_outra_linha_nao_muda_de_particao(
@@ -496,7 +518,11 @@ def test_mescla_imagem_nova_no_mesmo_arquivo_leva_a_particao() -> None:
     novos = [_item("a.png", "b" * 64, None, "importado:g.csv")]
     resultado = mesclar_com_anterior(novos, anteriores, {"g.csv"}, remover_ausentes=True)
     assert [(i.sha256, i.particao) for i in resultado.itens] == [("b" * 64, "holdout")]
-    assert resultado.imagens_mudaram == ["a.png"]
+    assert resultado.imagens_mudaram == [("a.png", "holdout")]
+    # Without a partition before, there is none to keep.
+    sem_particao = [_item("a.png", "a" * 64, None, "importado:g.csv")]
+    resultado = mesclar_com_anterior(novos, sem_particao, {"g.csv"})
+    assert resultado.imagens_mudaram == [("a.png", None)]
     assert resultado.problemas == [] and resultado.removidos == []
 
 

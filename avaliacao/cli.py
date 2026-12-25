@@ -118,7 +118,12 @@ def main_avaliar(argv: list[str] | None = None) -> int:
 
 def main_gabarito(argv: list[str] | None = None) -> int:
     from avaliacao import campo_apagado, estratificacao, sintetico
-    from avaliacao.gabarito import escrever_manifesto, ler_manifesto, verificar_arquivos
+    from avaliacao.gabarito import (
+        Particao,
+        escrever_manifesto,
+        ler_manifesto,
+        verificar_arquivos,
+    )
     from avaliacao.importador import csv_de_origem, importar_csv, mesclar_com_anterior
     from avaliacao.particao import FRACAO_HOLDOUT, atribuir_particoes
 
@@ -214,7 +219,7 @@ def main_gabarito(argv: list[str] | None = None) -> int:
         lidos = {c.name for c in arquivos_csv}
         removidos: list[str] = []
         sem_linha: list[str] = []
-        mudaram: list[str] = []
+        mudaram: list[tuple[str, Particao | None]] = []
         if args.saida.exists():
             # Re-import: every previous item and its partition survive (invariant 12), unless
             # --remover-ausentes asks to drop the rows gone from the CSVs read.
@@ -245,8 +250,9 @@ def main_gabarito(argv: list[str] | None = None) -> int:
         print(f"{importados} itens importados; {len(problemas)} problemas")
         for problema in problemas:
             print(f"  {problema}")
-        for arquivo in mudaram:
-            print(f"imagem mudou: {arquivo}; partição mantida")
+        for arquivo, particao_anterior in mudaram:
+            mantida = "; partição mantida" if particao_anterior else ""
+            print(f"imagem mudou: {arquivo}{mantida}")
         if de_outros_csvs:
             print(f"{de_outros_csvs} itens de CSVs não lidos agora mantidos como estavam")
         if outra_origem:
