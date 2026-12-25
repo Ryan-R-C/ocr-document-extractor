@@ -37,7 +37,7 @@ from app.armazenamento import auditoria
 from app.armazenamento.modelos import CasoRevisao
 from app.armazenamento.objetos import Objetos
 from app.armazenamento.repositorio import Repositorio
-from app.schemas.campos import campos_do_subtipo
+from app.schemas.campos import campos_do_subtipo, definicao
 from avaliacao.gabarito import (
     ItemGabarito,
     ManifestoInvalido,
@@ -46,6 +46,7 @@ from avaliacao.gabarito import (
     ValorGabarito,
     escrever_manifesto,
     ler_manifesto,
+    problemas_de_validacao,
 )
 
 ARQUIVO_CORRECAO = "correcao.json"
@@ -158,7 +159,8 @@ def _validar(correcao: Correcao) -> dict[str, ValorGabarito]:
     if correcao.qualidade is None:
         raise ErroRevisao("preencha `qualidade` (foto, xerox ou print)")
     esperados = {d.nome for d in campos_do_subtipo(correcao.subtipo)}
-    fora = sorted(set(correcao.campos) - esperados)
+    # A key of `campos` is data: named only when it is a field of some subtype.
+    fora = sorted(_nome_conhecido(n) for n in set(correcao.campos) - esperados)
     if fora:
         raise ErroRevisao(f"campos fora do subtipo {correcao.subtipo.value}: {fora}")
     faltando = sorted(
@@ -166,15 +168,36 @@ def _validar(correcao: Correcao) -> dict[str, ValorGabarito]:
     )
     if faltando:
         raise ErroRevisao(f"campos sem status: {faltando}")
-    campos: dict[str, ValorGabarito] = {}
-    for nome, campo in correcao.campos.items():
-        try:
-            campos[nome] = ValorGabarito(status=campo.status, valor=campo.valor)
-        except ValidationError as erro:
-            # Mensagem sem o valor (dado pessoal): só o campo e o tipo do problema.
-            tipos = ", ".join(sorted({e["type"] for e in erro.errors()}))
-            raise ErroRevisao(f"campo {nome}: correção inválida ({tipos})") from None
-    return campos
+    # Every key is in `esperados` by now: `nome` is a field name, not data.
+    return {nome: _valor_do_gabarito(nome, campo) for nome, campo in correcao.campos.items()}
+
+
+def _nome_conhecido(nome: str) -> str:
+    return nome if any(definicao(s, nome) is not None for s in Subtipo) else "?"
+
+
+def _valor_do_gabarito(nome: str, campo: CampoCorrigido) -> ValorGabarito:
+    try:
+        return ValorGabarito(status=campo.status, valor=campo.valor)
+    except ValidationError as erro:
+        # Only the field and the error type: never the value (personal data).
+        tipos = ", ".join(sorted({e["type"] for e in erro.errors(include_input=False)}))
+    # Raised outside the `except` block, so the ValidationError is not even the hidden
+    # __context__ of this error.
+    raise ErroRevisao(f"campo {nome}: correção inválida ({tipos})")
+
+
+def _ler_correcao(caminho: Path) -> Correcao:
+    # Bytes, decoded by pydantic: a file that is not UTF-8 is one more json_invalid, not a
+    # UnicodeDecodeError that carries the whole file.
+    conteudo = caminho.read_bytes()
+    try:
+        return Correcao.model_validate_json(conteudo)
+    except ValidationError as erro:
+        problemas = problemas_de_validacao(erro, Correcao, CampoCorrigido)
+    # Raised outside the `except` block, so the ValidationError (which quotes the reviewer's
+    # values) is not even the hidden __context__ of this error.
+    raise ErroRevisao(f"{ARQUIVO_CORRECAO} inválido: {'; '.join(problemas)}")
 
 
 def importar(
@@ -186,13 +209,7 @@ def importar(
     agora: datetime | None = None,
 ) -> ItemGabarito:
     agora = agora or datetime.now(UTC)
-    try:
-        correcao = Correcao.model_validate_json(
-            (pasta_caso / ARQUIVO_CORRECAO).read_text(encoding="utf-8")
-        )
-    except ValidationError as erro:
-        locais = sorted({".".join(str(p) for p in e["loc"]) for e in erro.errors()})
-        raise ErroRevisao(f"correcao.json inválido em: {locais}") from None
+    correcao = _ler_correcao(pasta_caso / ARQUIVO_CORRECAO)
     caso = json.loads((pasta_caso / ARQUIVO_CASO).read_text(encoding="utf-8"))
     if caso["id_caso"] != correcao.id_caso:
         raise ErroRevisao("correcao.json é de outro caso")

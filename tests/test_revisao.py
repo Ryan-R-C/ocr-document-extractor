@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import json
+import re
+import traceback
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from app.armazenamento.modelos import CasoRevisao
 from avaliacao.gabarito import ler_manifesto
 from avaliacao.revisao import ErroRevisao, exportar, importar, main
-from tests.conftest import b64, cpf_sintetico, gravacao_cpf_em_revisao, imagem_png
+from tests.conftest import (
+    NOME_SINTETICO,
+    b64,
+    cpf_sintetico,
+    gravacao_cpf_em_revisao,
+    imagem_png,
+)
 
 
 def _caso_em_revisao(cliente, gravar, semente: int = 1) -> tuple[str, bytes]:
@@ -115,3 +125,151 @@ def test_cli_importar_recusa_manifesto_invalido_sem_valores(
     assert "manifesto.jsonl:1: sha256: missing;" in saida.err
     assert manifesto.read_text(encoding="utf-8") == conteudo
     assert [c.name for c in gabarito.iterdir()] == ["manifesto.jsonl"]  # no image copied
+
+
+# The reviewer's corrected values, synthetic. Every form a value can take in an error:
+# formatted, digits only, as an int, each word of the name.
+CPF = cpf_sintetico(51)
+DIGITOS = re.sub(r"\D", "", CPF)
+SEGREDOS = (CPF, DIGITOS, str(int(DIGITOS)), *NOME_SINTETICO.split())
+
+
+def _sem_entrada(texto: str) -> None:
+    for segredo in SEGREDOS:
+        assert segredo not in texto
+    assert "input_value" not in texto
+
+
+def _sem_valores(texto: str) -> None:
+    _sem_entrada(texto)
+    assert "Input should" not in texto  # pydantic's message text
+
+
+def _json(correcao: dict[str, Any]) -> bytes:
+    return json.dumps(correcao, ensure_ascii=False).encode()
+
+
+Quebra = Callable[[dict[str, Any]], bytes]
+
+
+def _alterar(caminho: tuple[str, ...], valor: Any) -> Quebra:
+    def alterar(correcao: dict[str, Any]) -> bytes:
+        alvo = correcao
+        for chave in caminho[:-1]:
+            alvo = alvo[chave]
+        alvo[caminho[-1]] = valor
+        return _json(correcao)
+
+    return alterar
+
+
+def _latin1(correcao: dict[str, Any]) -> bytes:
+    correcao["campos"]["nome"]["valor"] = NOME_SINTETICO + " É"
+    return json.dumps(correcao, ensure_ascii=False).encode("latin-1")
+
+
+# What the reviewer wrote, and the problem the error must name instead of the value.
+CORRECOES_INVALIDAS: dict[str, tuple[Quebra, str]] = {
+    # A CPF typed as a number: pydantic quotes it in `input_value`.
+    "cpf_como_numero": (
+        _alterar(("campos", "cpf", "valor"), int(DIGITOS)),
+        "campos.cpf.valor: string_type",
+    ),
+    # The name split into a list: the input quoted is the whole list.
+    "nome_como_lista": (
+        _alterar(("campos", "nome", "valor"), NOME_SINTETICO.split()),
+        "campos.nome.valor: string_type",
+    ),
+    # A value in a closed list: the enum error quotes it.
+    "cpf_no_subtipo": (_alterar(("subtipo",), CPF), "subtipo: enum"),
+    # An unknown key that is a CPF: the path itself would carry it.
+    "cpf_como_chave": (_alterar((CPF,), NOME_SINTETICO), "?: extra_forbidden"),
+    "cpf_como_chave_do_campo": (
+        _alterar(("campos", "cpf", CPF), NOME_SINTETICO),
+        "campos.cpf.?: extra_forbidden",
+    ),
+    # A key of `campos` that is a CPF: it validates, then is outside the subtype.
+    "cpf_como_campo": (
+        _alterar(("campos", CPF), {"status": "LEGIVEL", "valor": NOME_SINTETICO}),
+        "campos fora do subtipo CPF_CARTAO: ['?']",
+    ),
+    # A status with a value: the ground-truth model refuses it.
+    "ausente_com_valor": (
+        _alterar(("campos", "nome"), {"status": "AUSENTE", "valor": NOME_SINTETICO}),
+        "campo nome: correção inválida (value_error)",
+    ),
+    # Truncated JSON: pydantic quotes the start and the end of the document.
+    "json_truncado": (lambda correcao: _json(correcao)[:-3], "json_invalid"),
+    # Saved in Latin-1 by an editor: a decode error would carry the whole file.
+    "fora_de_utf8": (_latin1, "json_invalid"),
+}
+
+
+def _caso_com_correcao(
+    cliente, gravar, repositorio, objetos, tmp_path: Path, semente: int, quebrar: Quebra
+) -> Path:
+    """A case exported for review, its correction filled with the synthetic values above
+    and then written by `quebrar`."""
+    _caso_em_revisao(cliente, gravar, semente)
+    pasta = tmp_path / "r" / exportar(repositorio, objetos, tmp_path / "r")[0]
+    correcao = json.loads((pasta / "correcao.json").read_text(encoding="utf-8"))
+    correcao["qualidade"] = "foto"
+    correcao["campos"] = {
+        "cpf": {"status": "LEGIVEL", "valor": CPF},
+        "nome": {"status": "LEGIVEL", "valor": NOME_SINTETICO},
+        "data_nascimento": {"status": "AUSENTE", "valor": None},
+    }
+    (pasta / "correcao.json").write_bytes(quebrar(correcao))
+    return pasta
+
+
+@pytest.mark.parametrize(
+    ("quebrar", "problema"), CORRECOES_INVALIDAS.values(), ids=CORRECOES_INVALIDAS.keys()
+)
+def test_correcao_invalida_nao_expoe_valores(
+    cliente, gravar, repositorio, objetos, tmp_path, quebrar: Quebra, problema: str
+) -> None:
+    pasta = _caso_com_correcao(cliente, gravar, repositorio, objetos, tmp_path, 5, quebrar)
+    with pytest.raises(ErroRevisao) as info:
+        importar(pasta, tmp_path / "gabarito", None)
+    erro = info.value
+    _sem_valores(str(erro) + repr(erro) + "".join(traceback.format_exception(erro)))
+    assert problema in str(erro)
+    # Nothing a traceback printer or an error tracker could walk back to: the pydantic
+    # error quotes the values, and `from None` only hides it from the printed traceback.
+    assert erro.__cause__ is None
+    assert erro.__context__ is None
+    assert not (tmp_path / "gabarito").exists()
+
+
+@pytest.mark.parametrize(
+    "quebrar", [q for q, _ in CORRECOES_INVALIDAS.values()], ids=CORRECOES_INVALIDAS.keys()
+)
+def test_cli_importar_recusa_correcao_invalida_sem_valores(
+    cliente, gravar, repositorio, objetos, settings, tmp_path, monkeypatch, capsys, quebrar: Quebra
+) -> None:
+    pasta = _caso_com_correcao(cliente, gravar, repositorio, objetos, tmp_path, 6, quebrar)
+    gabarito = tmp_path / "gabarito"
+    monkeypatch.setattr("app.config.obter_settings", lambda: settings)
+    capsys.readouterr()
+    argv = ["importar", "--caso", str(pasta), "--gabarito", str(gabarito), "--sem-banco"]
+    assert main(argv) == 1  # ErroRevisao: the correction is refused, nothing done
+    saida = capsys.readouterr()
+    _sem_valores(saida.out + saida.err)
+    assert saida.out.startswith("erro: ")
+    assert not gabarito.exists()  # no image copied, no manifest written
+
+
+def test_campo_de_outro_subtipo_e_nomeado(cliente, gravar, repositorio, objetos, tmp_path) -> None:
+    """A field name the code defines is not data: the reviewer is told which one is out.
+    Any other key shows as `?`."""
+    campo = {"status": "LEGIVEL", "valor": NOME_SINTETICO}
+
+    def quebrar(correcao: dict[str, Any]) -> bytes:
+        correcao["campos"] |= {"orgao_emissor": campo, CPF: campo}
+        return _json(correcao)
+
+    pasta = _caso_com_correcao(cliente, gravar, repositorio, objetos, tmp_path, 7, quebrar)
+    with pytest.raises(ErroRevisao) as info:
+        importar(pasta, tmp_path / "gabarito", None)
+    assert str(info.value) == "campos fora do subtipo CPF_CARTAO: ['?', 'orgao_emissor']"
