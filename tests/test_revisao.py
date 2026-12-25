@@ -7,12 +7,14 @@ import re
 import traceback
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+from app.api.contrato import Subtipo
 from app.armazenamento.modelos import CasoRevisao
-from avaliacao.gabarito import ler_manifesto
+from app.schemas.campos import campos_do_subtipo
+from avaliacao.gabarito import ItemGabarito, ValorGabarito, escrever_manifesto, ler_manifesto
 from avaliacao.revisao import CampoCorrigido, Correcao, ErroRevisao, exportar, importar, main
 from tests.conftest import (
     NOME_SINTETICO,
@@ -284,3 +286,86 @@ def test_modelos_da_correcao_escondem_a_entrada_nos_erros() -> None:
     with pytest.raises(ValueError, match="valid string") as info:
         CampoCorrigido.model_validate({"valor": NOME_SINTETICO.split()})
     _sem_entrada(str(info.value))
+
+
+def _rg_num_caso_de_cpf(correcao: dict[str, Any]) -> bytes:
+    """Every field of RG_ANTIGO filled, but the case is a CPF: the subtype is of another
+    document type."""
+    correcao["subtipo"] = Subtipo.RG_ANTIGO.value
+    correcao["campos"] = {
+        d.nome: {"status": "AUSENTE", "valor": None} for d in campos_do_subtipo(Subtipo.RG_ANTIGO)
+    }
+    correcao["campos"]["cpf"] = {"status": "LEGIVEL", "valor": CPF}
+    correcao["campos"]["nome"] = {"status": "LEGIVEL", "valor": NOME_SINTETICO}
+    return _json(correcao)
+
+
+def _gabarito_com_um_item(tmp_path: Path) -> Path:
+    """A ground truth that already holds one item, so "unchanged" means byte for byte."""
+    manifesto = tmp_path / "gabarito" / "manifesto.jsonl"
+    item = ItemGabarito(
+        arquivo="rg/0001_verso.png",
+        sha256="0" * 64,
+        tipo_documento="IDENTITY_DOCUMENT",
+        subtipo="RG_ANTIGO",
+        uf="SP",
+        lado="VERSO",
+        qualidade="foto",
+        campos={"nome": ValorGabarito(valor="LIMO TOVA")},
+    )
+    escrever_manifesto(manifesto, [item])
+    return manifesto
+
+
+def test_subtipo_de_outro_tipo_e_recusado_antes_de_gravar(
+    cliente, gravar, repositorio, objetos, tmp_path
+) -> None:
+    pasta = _caso_com_correcao(
+        cliente, gravar, repositorio, objetos, tmp_path, 8, _rg_num_caso_de_cpf
+    )
+    manifesto = _gabarito_com_um_item(tmp_path)
+    antes = manifesto.read_bytes()
+    with pytest.raises(ErroRevisao, match="subtipo RG_ANTIGO não pertence a CPF") as info:
+        importar(pasta, manifesto.parent, None)
+    _sem_valores(str(info.value) + "".join(traceback.format_exception(info.value)))
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    assert not (manifesto.parent / "imagens").exists()  # no image copied
+    assert manifesto.read_bytes() == antes
+
+
+def test_cli_subtipo_de_outro_tipo_sai_com_1_sem_gravar(
+    cliente, gravar, repositorio, objetos, settings, tmp_path, monkeypatch, capsys
+) -> None:
+    pasta = _caso_com_correcao(
+        cliente, gravar, repositorio, objetos, tmp_path, 9, _rg_num_caso_de_cpf
+    )
+    manifesto = _gabarito_com_um_item(tmp_path)
+    antes = manifesto.read_bytes()
+    monkeypatch.setattr("app.config.obter_settings", lambda: settings)
+    capsys.readouterr()
+    argv = ["importar", "--caso", str(pasta), "--gabarito", str(manifesto.parent), "--sem-banco"]
+    assert main(argv) == 1
+    saida = capsys.readouterr()
+    _sem_valores(saida.out + saida.err)
+    assert saida.out.startswith("erro: ")
+    assert not (manifesto.parent / "imagens").exists()
+    assert manifesto.read_bytes() == antes
+
+
+def test_item_invalido_e_recusado_antes_de_gravar(
+    cliente, gravar, repositorio, objetos, tmp_path
+) -> None:
+    """Whatever the ground-truth item refuses is refused before the image is copied and the
+    manifest written, as an ErroRevisao without the values. Here, a partition the Python
+    API let through (the CLI restricts it)."""
+    pasta = _caso_com_correcao(
+        cliente, gravar, repositorio, objetos, tmp_path, 10, lambda correcao: _json(correcao)
+    )
+    manifesto = _gabarito_com_um_item(tmp_path)
+    antes = manifesto.read_bytes()
+    with pytest.raises(ErroRevisao, match="particao: literal_error") as info:
+        importar(pasta, manifesto.parent, None, particao=cast(Any, "teste"))
+    _sem_valores(str(info.value) + "".join(traceback.format_exception(info.value)))
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    assert not (manifesto.parent / "imagens").exists()
+    assert manifesto.read_bytes() == antes

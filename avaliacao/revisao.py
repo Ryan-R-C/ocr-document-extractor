@@ -37,7 +37,7 @@ from app.armazenamento import auditoria
 from app.armazenamento.modelos import CasoRevisao
 from app.armazenamento.objetos import Objetos
 from app.armazenamento.repositorio import Repositorio
-from app.schemas.campos import campos_do_subtipo, definicao
+from app.schemas.campos import SUBTIPOS_POR_TIPO, campos_do_subtipo, definicao
 from avaliacao.gabarito import (
     ItemGabarito,
     ManifestoInvalido,
@@ -160,6 +160,10 @@ def _gravar_json(caminho: Path, dados: Any) -> None:
 def _validar(correcao: Correcao) -> dict[str, ValorGabarito]:
     if correcao.subtipo is Subtipo.NAO_IDENTIFICADO:
         raise ErroRevisao("subtipo NAO_IDENTIFICADO não entra no gabarito")
+    if correcao.subtipo not in SUBTIPOS_POR_TIPO[correcao.tipo_documento]:
+        raise ErroRevisao(
+            f"subtipo {correcao.subtipo.value} não pertence a {correcao.tipo_documento.value}"
+        )
     if correcao.qualidade is None:
         raise ErroRevisao("preencha `qualidade` (foto, xerox ou print)")
     esperados = {d.nome for d in campos_do_subtipo(correcao.subtipo)}
@@ -204,6 +208,16 @@ def _ler_correcao(caminho: Path) -> Correcao:
     raise ErroRevisao(f"{ARQUIVO_CORRECAO} inválido: {'; '.join(problemas)}")
 
 
+def _item_do_gabarito(dados: dict[str, Any]) -> ItemGabarito:
+    try:
+        return ItemGabarito.model_validate(dados)
+    except ValidationError as erro:
+        problemas = problemas_de_validacao(erro, ItemGabarito, ValorGabarito)
+    # Raised outside the `except` block, so the ValidationError is not even the hidden
+    # __context__ of this error.
+    raise ErroRevisao(f"item do gabarito inválido: {'; '.join(problemas)}")
+
+
 def importar(
     pasta_caso: Path,
     dir_gabarito: Path,
@@ -232,21 +246,25 @@ def importar(
     if any(i.sha256 == sha for i in itens):
         raise ErroRevisao("imagem já está no gabarito")
     relativo = f"imagens/revisao/{correcao.id_caso}{imagens[0].suffix.lower()}"
+    # The item is validated before anything is written: a refused correction leaves no
+    # image behind and the manifest as it was.
+    item = _item_do_gabarito(
+        {
+            "arquivo": relativo,
+            "sha256": sha,
+            "tipo_documento": correcao.tipo_documento,
+            "subtipo": correcao.subtipo,
+            "uf": correcao.uf,
+            "lado": correcao.lado,
+            "qualidade": correcao.qualidade,
+            "particao": particao,
+            "campos": campos,
+            "origem": f"revisao:{correcao.id_caso}",
+        }
+    )
     destino = dir_gabarito / relativo
     destino.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(imagens[0], destino)
-    item = ItemGabarito(
-        arquivo=relativo,
-        sha256=sha,
-        tipo_documento=correcao.tipo_documento,
-        subtipo=correcao.subtipo,
-        uf=correcao.uf,
-        lado=correcao.lado,
-        qualidade=correcao.qualidade,
-        particao=particao,
-        campos=campos,
-        origem=f"revisao:{correcao.id_caso}",
-    )
     escrever_manifesto(manifesto, [*itens, item])
     if repositorio is not None:
         repositorio.marcar_conferido(correcao.id_caso, agora)
