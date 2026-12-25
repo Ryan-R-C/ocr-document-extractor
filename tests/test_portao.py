@@ -103,6 +103,10 @@ def test_todas_as_secoes(rodadas: dict[str, dict[str, Any]]) -> None:
 
     posicoes = [texto.index(s) for s in SECOES]
     assert posicoes == sorted(posicoes)
+    # Every erased field was read in every run, so no coverage warning for it either.
+    for r in rodadas.values():
+        ca = r["metricas"]["campo_apagado"]
+        assert ca["lidas"] == ca["campos_apagados"] > 0
     assert avisos == []
     assert "nada é ajustado olhando o holdout" in texto
     assert "**Veredito do portão (holdout):" in texto
@@ -336,6 +340,65 @@ def test_aviso_de_erro_de_provider_sem_mudar_o_veredito(
     assert len(avisos) == 1
     assert "erro de provider" in avisos[0] and esperado in avisos[0] and "holdout" in avisos[0]
     assert texto.count("> **Aviso:**") == len(avisos)
+
+
+def _sem_leitura(relatorio: dict[str, Any], lidas: int, motivos: dict[str, int]) -> dict[str, Any]:
+    """Run whose erased fields were read only `lidas` times."""
+    r = copy.deepcopy(relatorio)
+    ca = r["metricas"]["campo_apagado"]
+    ca["lidas"] = lidas
+    ca["motivos_nao_lidas"] = motivos
+    ca["taxa_alucinacao"] = ca["alucinacoes"] / lidas if lidas else None
+    return r
+
+
+def test_aviso_de_campo_apagado_sem_leitura_sem_mudar_o_veredito(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    n = rodadas["holdout"]["metricas"]["campo_apagado"]["campos_apagados"]
+    assert n > 0
+    holdout = _sem_leitura(rodadas["holdout"], 0, {"NENHUM_DOCUMENTO": n})
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    # A warning, not an invalid verdict: whether it should be invalid is the owner's call.
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert "Inválido" not in _linha_veredito(texto)
+    assert len(avisos) == 1
+    assert "holdout" in avisos[0] and "nenhuma variante chegou à leitura" in avisos[0]
+    assert f"0 de {n}" in avisos[0] and f"NENHUM_DOCUMENTO: {n}" in avisos[0]
+    assert "não foi medida" in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+def test_aviso_de_campo_apagado_lido_em_parte(rodadas: dict[str, dict[str, Any]]) -> None:
+    n = rodadas["ajuste"]["metricas"]["campo_apagado"]["campos_apagados"]
+    assert n > 2
+    ajuste = _sem_leitura(rodadas["ajuste"], n - 2, {"IMAGEM_DESFOCADA": 1, "TIPO_DIVERGENTE": 1})
+
+    texto, avisos = portao.gerar(ajuste, rodadas["holdout"], [rodadas["baseline"]])
+
+    assert len(avisos) == 1
+    assert "ajuste" in avisos[0] and f"{n - 2} de {n}" in avisos[0]
+    assert "IMAGEM_DESFOCADA: 1, TIPO_DIVERGENTE: 1" in avisos[0]
+    assert "nenhuma variante" not in avisos[0]
+    assert texto.count("> **Aviso:**") == len(avisos)
+
+
+def test_relatorio_antigo_sem_contagem_de_lidas(rodadas: dict[str, dict[str, Any]]) -> None:
+    """A relatorio.json from before the count still loads; with `lidas` unknown, no warning."""
+    antigos = []
+    for nome in ("ajuste", "holdout", "baseline"):
+        r = copy.deepcopy(rodadas[nome])
+        ca = r["metricas"]["campo_apagado"]
+        del ca["lidas"], ca["motivos_nao_lidas"]
+        ca["taxa_alucinacao"] = ca["alucinacoes"] / ca["campos_apagados"]
+        antigos.append(r)
+
+    _, avisos = portao.gerar(antigos[0], antigos[1], [antigos[2]])
+
+    assert avisos == []
 
 
 def test_casos_com_proposta_a_escrever(rodadas: dict[str, dict[str, Any]]) -> None:
