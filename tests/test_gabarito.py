@@ -1,0 +1,105 @@
+"""An invalid manifest line is reported without the values it holds (invariant 10).
+
+The error names the file, the line, and the field path and error type of each problem;
+never the input value nor pydantic's message text. Synthetic data only.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import traceback
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from avaliacao.gabarito import ManifestoInvalido, ler_manifesto
+from tests.conftest import NOME_SINTETICO, cpf_sintetico
+
+CPF = cpf_sintetico(11)
+DIGITOS = re.sub(r"\D", "", CPF)
+# Every form a value can take in an error: formatted, digits only, as an int, each word of
+# the name (a truncated echo can cut the name in half).
+SEGREDOS = (CPF, DIGITOS, str(int(DIGITOS)), *NOME_SINTETICO.split())
+
+
+def _item(**mudancas: Any) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "arquivo": "rg/0001_verso.png",
+        "sha256": "0" * 64,
+        "tipo_documento": "IDENTITY_DOCUMENT",
+        "subtipo": "RG_ANTIGO",
+        "uf": "SP",
+        "lado": "VERSO",
+        "qualidade": "foto",
+        "campos": {"cpf": {"valor": CPF}, "nome": {"valor": NOME_SINTETICO}},
+    }
+    return item | mudancas
+
+
+def _manifesto(tmp_path: Path, linha_invalida: str) -> Path:
+    """A valid first line, then the invalid one: the error must name line 2."""
+    caminho = tmp_path / "gabarito" / "manifesto.jsonl"
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_text(json.dumps(_item()) + "\n" + linha_invalida + "\n", encoding="utf-8")
+    return caminho
+
+
+def _sem_valores(texto: str) -> None:
+    for segredo in SEGREDOS:
+        assert segredo not in texto
+    assert "input_value" not in texto
+    assert "Input should" not in texto  # pydantic's message text
+
+
+LINHAS_INVALIDAS = {
+    # A CPF typed as a number: the value sits in `input_value`.
+    "cpf_como_numero": (
+        json.dumps(_item(campos={"cpf": {"valor": int(DIGITOS)}})),
+        "campos.cpf.valor: string_type",
+    ),
+    # A model validator fails: the input echoed is the whole field, value included.
+    "status_com_valor": (
+        json.dumps(_item(campos={"nome": {"status": "AUSENTE", "valor": NOME_SINTETICO}})),
+        "campos.nome: value_error",
+    ),
+    # An unknown key is data too: the path shows it as `?`.
+    "chave_desconhecida": (
+        json.dumps(_item(campos={"cpf": {"valor": CPF, "texto": NOME_SINTETICO}})),
+        "campos.cpf.?: extra_forbidden",
+    ),
+    # A model-level validator fails: the input echoed is the whole line.
+    "subtipo_de_outro_tipo": (json.dumps(_item(tipo_documento="CPF")), "value_error"),
+    # Invalid JSON: pydantic echoes the start and the end of the line.
+    "json_truncado": (json.dumps(_item())[:-3], "json_invalid"),
+    # A value used as a key: the path itself would carry it.
+    "valor_como_chave": (
+        json.dumps(_item(campos={CPF: {"valor": 1}})),
+        "campos.?.valor: string_type",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("linha", "problema"), LINHAS_INVALIDAS.values(), ids=LINHAS_INVALIDAS.keys()
+)
+def test_linha_invalida_nao_expoe_valores(tmp_path: Path, linha: str, problema: str) -> None:
+    caminho = _manifesto(tmp_path, linha)
+    with pytest.raises(ValueError) as info:
+        ler_manifesto(caminho)
+    mensagem = str(info.value)
+    _sem_valores(mensagem + "".join(traceback.format_exception(info.value)))
+    assert mensagem.startswith("manifesto.jsonl:2: ")
+    assert problema in mensagem
+
+
+def test_erro_do_manifesto_nao_carrega_a_validacao_original(tmp_path: Path) -> None:
+    linha, _ = LINHAS_INVALIDAS["cpf_como_numero"]
+    with pytest.raises(ManifestoInvalido) as info:
+        ler_manifesto(_manifesto(tmp_path, linha))
+    assert (info.value.arquivo, info.value.linha) == ("manifesto.jsonl", 2)
+    assert info.value.problemas == ("campos.cpf.valor: string_type",)
+    # Nothing a traceback printer or an error tracker could walk back to.
+    assert info.value.__cause__ is None
+    assert info.value.__context__ is None

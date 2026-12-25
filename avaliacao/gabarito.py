@@ -20,14 +20,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from app.api.contrato import UF, Lado, Subtipo, TipoDocumento
-from app.schemas.campos import SUBTIPOS_POR_TIPO, campos_do_subtipo, definicao
+from app.schemas.campos import (
+    CAMPOS_POR_SUBTIPO,
+    SUBTIPOS_POR_TIPO,
+    campos_do_subtipo,
+    definicao,
+)
 
 Qualidade = Literal["foto", "xerox", "print"]
 Particao = Literal["ajuste", "holdout"]
@@ -96,6 +101,36 @@ def sha256_arquivo(caminho: Path) -> str:
     return h.hexdigest()
 
 
+class ManifestoInvalido(ValueError):
+    """A manifest line that does not validate. The message names the file, the line and,
+    for each problem, the field path and the pydantic error type; never the input value
+    nor pydantic's message text, which can quote it (invariant 10)."""
+
+    def __init__(self, arquivo: str, linha: int, problemas: Sequence[str]) -> None:
+        self.arquivo = arquivo
+        self.linha = linha
+        self.problemas = tuple(problemas)
+        super().__init__(f"{arquivo}:{linha}: {'; '.join(self.problemas)}")
+
+
+def _nomes_conhecidos() -> frozenset[str]:
+    modelos = {*ItemGabarito.model_fields, *ValorGabarito.model_fields}
+    campos = {d.nome for definicoes in CAMPOS_POR_SUBTIPO.values() for d in definicoes}
+    return frozenset(modelos | campos)
+
+
+def _problemas(erro: ValidationError) -> list[str]:
+    """`<path>: <type>` for each error. A path segment the code does not define (a key of
+    `campos`, an unknown key) comes from the line itself and shows as `?`."""
+    conhecidos = _nomes_conhecidos()
+    problemas: list[str] = []
+    for detalhe in erro.errors(include_url=False, include_context=False, include_input=False):
+        partes = [str(p) if isinstance(p, int) or p in conhecidos else "?" for p in detalhe["loc"]]
+        local = ".".join(partes)
+        problemas.append(f"{local}: {detalhe['type']}" if local else detalhe["type"])
+    return list(dict.fromkeys(problemas))
+
+
 def ler_manifesto(caminho: Path) -> list[ItemGabarito]:
     itens: list[ItemGabarito] = []
     with caminho.open(encoding="utf-8") as arquivo:
@@ -104,8 +139,12 @@ def ler_manifesto(caminho: Path) -> list[ItemGabarito]:
                 continue
             try:
                 itens.append(ItemGabarito.model_validate_json(linha))
-            except ValueError as erro:
-                raise ValueError(f"{caminho.name}:{numero}: {erro}") from None
+                continue
+            except ValidationError as erro:
+                problemas = _problemas(erro)
+            # Raised outside the `except` block, so the ValidationError (which quotes the
+            # values) is not even the hidden __context__ of this error.
+            raise ManifestoInvalido(caminho.name, numero, problemas)
     return itens
 
 
