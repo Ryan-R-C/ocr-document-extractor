@@ -227,3 +227,10 @@ corrigindo `subtipo`, `uf` e `lado` se preciso. `importar` valida, confere o sha
 imagem, copia para `imagens/revisao/`, acrescenta ao manifesto e marca o caso como
 `CONFERIDO` (`--sem-banco` pula essa marcação; `--particao holdout` só com motivo). A pasta
 exportada tem dados pessoais: fica fora do git e é apagada depois da conferência.
+
+**An invalid correction.** `importar` stops with exit code 1 and writes nothing when
+`correcao.json` does not validate. Like an invalid manifest line, the message names, for
+each problem, the field path and the error type, never the value:
+`correcao.json inválido: campos.cpf.valor: string_type`. A key the code does not define
+shows as `?`, also among the fields outside the subtype (`campos fora do subtipo
+CPF_CARTAO: ['?', 'orgao_emissor']`), and a file that is not UTF-8 as `json_invalid`.
