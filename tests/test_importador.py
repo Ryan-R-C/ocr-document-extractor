@@ -362,6 +362,49 @@ def test_imagem_digitalizada_de_novo_mantem_a_particao(
     assert main_gabarito(["validar", "--manifesto", str(manifesto)]) == 0
 
 
+def test_arquivo_com_a_imagem_de_outra_linha_nao_muda_de_particao(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=4)
+    manifesto = dir_gabarito / "importado.jsonl"
+    _escrever_csv(tmp_path / "gabarito.csv", todos)
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto) == 0
+    a, b = todos[0], todos[1]
+    lado = {a.arquivo: "holdout", b.arquivo: "ajuste"}
+    escrever_manifesto(
+        manifesto,
+        [
+            i.model_copy(update={"particao": lado.get(i.arquivo, "ajuste")})
+            for i in ler_manifesto(manifesto)
+        ],
+    )
+    antes = {i.arquivo: i for i in ler_manifesto(manifesto)}
+
+    # a.png's file now holds b.png's image; the CSV is unchanged.
+    original = (dir_gabarito / a.arquivo).read_bytes()
+    shutil.copyfile(dir_gabarito / b.arquivo, dir_gabarito / a.arquivo)
+    capsys.readouterr()
+    codigo = _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto, "--remover-ausentes")
+    saida = capsys.readouterr().out
+    assert codigo == 1
+    assert [linha for linha in saida.splitlines() if linha.startswith(f"  {a.arquivo}: ")]
+    assert "saíram do manifesto" not in saida
+    depois = ler_manifesto(manifesto)
+    assert [i.arquivo for i in depois].count(a.arquivo) == 1
+    assert {i.arquivo: i for i in depois} == antes
+
+    # With a.png's own image back, a clean run keeps it in holdout.
+    (dir_gabarito / a.arquivo).write_bytes(original)
+    assert _importar(tmp_path / "gabarito.csv", dir_gabarito, manifesto, "--remover-ausentes") == 0
+    saida = capsys.readouterr().out
+    assert "imagem mudou" not in saida and "saíram do manifesto" not in saida
+    assert {i.arquivo: i.particao for i in ler_manifesto(manifesto)} == {
+        arquivo: i.particao for arquivo, i in antes.items()
+    }
+    assert main_gabarito(["validar", "--manifesto", str(manifesto)]) == 0
+
+
 def _item(arquivo: str, sha: str, particao: str | None, origem: str) -> ItemGabarito:
     return ItemGabarito.model_validate(
         {
@@ -455,6 +498,49 @@ def test_mescla_imagem_nova_no_mesmo_arquivo_leva_a_particao() -> None:
     assert [(i.sha256, i.particao) for i in resultado.itens] == [("b" * 64, "holdout")]
     assert resultado.imagens_mudaram == ["a.png"]
     assert resultado.problemas == [] and resultado.removidos == []
+
+
+def test_mescla_arquivo_com_a_imagem_de_outra_linha_e_problema() -> None:
+    a = _item("a.png", "a" * 64, "holdout", "importado:g.csv")
+    b = _item("b.png", "b" * 64, "ajuste", "importado:g.csv")
+    # a.png's file now holds b.png's image.
+    novos = [
+        _item("a.png", "b" * 64, None, "importado:g.csv"),
+        _item("b.png", "b" * 64, None, "importado:g.csv"),
+    ]
+    resultado = mesclar_com_anterior(novos, [a, b], {"g.csv"}, remover_ausentes=True)
+    assert len(resultado.problemas) == 1 and resultado.problemas[0].startswith("a.png: ")
+    assert [(i.arquivo, i.sha256, i.particao) for i in resultado.itens] == [
+        ("b.png", "b" * 64, "ajuste"),
+        ("a.png", "a" * 64, "holdout"),
+    ]
+    assert resultado.removidos == []
+
+
+def test_mescla_imagem_movida_para_o_arquivo_de_outro_item_e_problema() -> None:
+    a = _item("a.png", "a" * 64, "holdout", "importado:g.csv")
+    b = _item("b.png", "b" * 64, "ajuste", "importado:g.csv")
+    # b.png's image was saved over a.png, and b.png's row is gone.
+    novos = [_item("a.png", "b" * 64, None, "importado:g.csv")]
+    resultado = mesclar_com_anterior(novos, [a, b], {"g.csv"}, remover_ausentes=True)
+    assert len(resultado.problemas) == 1 and resultado.problemas[0].startswith("a.png: ")
+    assert resultado.itens == [a, b]
+    assert resultado.removidos == []
+
+
+def test_mescla_recusa_em_cadeia_nao_deixa_item_sem_substituto() -> None:
+    a = _item("a.png", "a" * 64, "holdout", "importado:g.csv")
+    b = _item("b.png", "b" * 64, "ajuste", "importado:g.csv")
+    # b.png's image was saved over a.png, and b.png holds a new image. Refusing a.png's row
+    # leaves b.png's old item unreplaced, so b.png's row is refused too.
+    novos = [
+        _item("a.png", "b" * 64, None, "importado:g.csv"),
+        _item("b.png", "c" * 64, None, "importado:g.csv"),
+    ]
+    resultado = mesclar_com_anterior(novos, [a, b], {"g.csv"}, remover_ausentes=True)
+    assert [p.split(":")[0] for p in resultado.problemas] == ["a.png", "b.png"]
+    assert resultado.itens == [a, b]
+    assert resultado.removidos == [] and resultado.imagens_mudaram == []
 
 
 def test_mescla_arquivos_trocados_casam_pela_imagem() -> None:

@@ -125,6 +125,10 @@ def mesclar_com_anterior(
     - A row whose image no old item has falls back to the old imported item with the same
       `arquivo` (a re-scan): it takes that item's partition, replaces it and is listed in
       `imagens_mudaram`.
+    - A row whose `arquivo` belongs to an old imported item with another image that no row
+      of this run replaced is a problem and is not added (the file was overwritten with an
+      image of the ground truth, or with one whose own old item is refused in turn): the
+      old item keeps its partition. File swaps, renames and new copies are not affected.
     - When the old items with a row's image are in different partitions and the row's
       `arquivo` is none of theirs, the row is a problem and is not added; each old item
       stays as it is. A row with the image of old items that are all matched already (an
@@ -150,17 +154,17 @@ def mesclar_com_anterior(
             mantido_por_sha.setdefault(item.sha256, item)  # the first one wins
     por_chave: dict[tuple[str, str], int] = {}
     por_sha: dict[str, list[int]] = {}
-    por_arquivo: dict[str, int] = {}
+    por_arquivo: dict[str, list[int]] = {}
     for n in importados:
         item = anteriores[n]
         por_chave.setdefault((item.sha256, item.arquivo), n)
         por_sha.setdefault(item.sha256, []).append(n)
-        por_arquivo.setdefault(item.arquivo, n)
+        por_arquivo.setdefault(item.arquivo, []).append(n)
 
     problemas: list[str] = []
     recusados: set[int] = set()  # rows not added
     casados: dict[int, int] = {}  # row -> the old item whose partition it takes
-    substituidos: set[int] = set()  # old items replaced by a row of this run
+    substituidos: dict[int, int] = {}  # old item -> the row of this run that replaces it
     for r, novo in enumerate(novos):
         mantido = mantido_por_sha.get(novo.sha256)
         if mantido is not None:
@@ -175,7 +179,7 @@ def mesclar_com_anterior(
         exato = por_chave.get((novo.sha256, novo.arquivo))
         if r not in recusados and exato is not None and exato not in substituidos:
             casados[r] = exato
-            substituidos.add(exato)
+            substituidos[exato] = r
     # Then the same image under another name.
     for r, novo in enumerate(novos):
         candidatos = por_sha.get(novo.sha256, [])
@@ -194,17 +198,43 @@ def mesclar_com_anterior(
             casados[r] = candidatos[0]  # an extra copy: same partition, replaces nothing
         else:
             casados[r] = livre
-            substituidos.add(livre)
-    # Last, an image no old item has, at the path of an old item: a re-scan.
-    mudaram: list[str] = []
+            substituidos[livre] = r
+    # Then an image no old item has, at the path of an old item: a re-scan.
+    redigitalizadas: set[int] = set()
     for r, novo in enumerate(novos):
         if r in recusados or r in casados or novo.sha256 in por_sha:
             continue
-        mesmo_arquivo = por_arquivo.get(novo.arquivo)
+        mesmo_arquivo = next(iter(por_arquivo.get(novo.arquivo, [])), None)
         if mesmo_arquivo is not None and mesmo_arquivo not in substituidos:
             casados[r] = mesmo_arquivo
-            substituidos.add(mesmo_arquivo)
-            mudaram.append(novo.arquivo)
+            substituidos[mesmo_arquivo] = r
+            redigitalizadas.add(r)
+    # Last, a row at the path of an old item with another image that nothing replaced would
+    # leave two items with that `arquivo`, or let the old one be removed: refuse it. Undoing
+    # its match can leave another old item unreplaced, so repeat until nothing changes.
+    while True:
+        sobrepostas = [
+            r
+            for r, novo in enumerate(novos)
+            if r not in recusados
+            and any(
+                anteriores[n].sha256 != novo.sha256 and n not in substituidos
+                for n in por_arquivo.get(novo.arquivo, [])
+            )
+        ]
+        if not sobrepostas:
+            break
+        for r in sobrepostas:
+            problemas.append(
+                f"{novos[r].arquivo}: o item que já tem esse arquivo tem outra imagem, que "
+                "nenhuma linha substituiu; linha não importada e item mantido como estava"
+            )
+            recusados.add(r)
+            if r in casados:
+                n = casados.pop(r)
+                if substituidos.get(n) == r:
+                    del substituidos[n]
+    mudaram = [novos[r].arquivo for r in sorted(redigitalizadas) if r not in recusados]
 
     itens: list[ItemGabarito] = []
     for r, novo in enumerate(novos):
