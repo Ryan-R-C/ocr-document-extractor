@@ -191,3 +191,9 @@ def test_avaliar_recusa_manifesto_invalido_sem_valores(
     _sem_valores(capturado.out + capturado.err)
     assert "manifesto.jsonl:2: campos.nome: value_error" in capturado.err
     assert not (tmp_path / "saida").exists()
+
+
+def test_linha_so_de_espacos_unicode_e_pulada(tmp_path: Path) -> None:
+    """A line of only non-breaking spaces (an editor leaves them) is blank, as in text mode."""
+    caminho = _manifesto(tmp_path, "\u00a0 \u00a0")
+    assert [i.arquivo for i in ler_manifesto(caminho)] == ["rg/0001_verso.png"]

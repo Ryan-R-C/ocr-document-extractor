@@ -142,7 +142,8 @@ def ler_manifesto(caminho: Path) -> list[ItemGabarito]:
     # (json_invalid), with its number, instead of a UnicodeDecodeError from the buffer.
     with caminho.open("rb") as arquivo:
         for numero, linha in enumerate(arquivo, start=1):
-            if not linha.strip():
+            # Decoded only to test for blank: bytes.strip() keeps Unicode spaces (NBSP).
+            if not linha.decode("utf-8", "replace").strip():
                 continue
             try:
                 itens.append(ItemGabarito.model_validate_json(linha))
