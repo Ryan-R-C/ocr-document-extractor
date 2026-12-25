@@ -211,7 +211,7 @@ conferido nas palavras do OCR configurado (PaddleOCR): `--ocr` no comando, ou
 `usar_ocr_sem_caixa = true` na seção `[campo_apagado]` da rodada.
 
 **On the synthetic ground truth.** `uv run gabarito sintetico` also records, for every
-variant that `avaliar` generates with the default `[campo_apagado]` section, what a correct
+variant that `avaliar` can generate (any `campos_por_item` and methods), what a correct
 reader returns: the erased field `ILEGIVEL` or `AUSENTE`, the OCR without the words inside
 the erased box, everything else as in the original. So `make avaliar` exercises the test
 instead of refusing every variant with `NENHUM_DOCUMENTO`.

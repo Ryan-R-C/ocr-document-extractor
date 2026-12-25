@@ -61,9 +61,12 @@ def test_mesma_semente_gera_os_mesmos_bytes_em_qualquer_ordem(tmp_path: Path) ->
     a = _hashes(tmp_path / "a")
     assert a == _hashes(tmp_path / "b")
     itens = ler_manifesto(tmp_path / "a" / "manifesto.jsonl")
-    variantes = asyncio.run(campo_apagado.gerar_variantes(itens, tmp_path / "a", tmp_path / "v"))
+    variantes = asyncio.run(
+        campo_apagado.gerar_variantes(itens, tmp_path / "a", tmp_path / "v", campos_por_item=None)
+    )
     assert variantes.itens
-    # Manifest, images and recordings, plus one recording per erased-field variant.
+    # Manifest, images and recordings, plus one recording per erased-field variant of every
+    # critical field.
     assert len(a) == 1 + 2 * 12 + len(variantes.itens)
     sintetico.gerar(tmp_path / "c", quantidade=12, semente=12)
     assert _hashes(tmp_path / "c") != a
@@ -343,6 +346,28 @@ def _centro_dentro(palavra: Palavra, caixa: Caixa) -> bool:
     cx = palavra.caixa.x + palavra.caixa.largura / 2
     cy = palavra.caixa.y + palavra.caixa.altura / 2
     return caixa.x <= cx <= caixa.x + caixa.largura and caixa.y <= cy <= caixa.y + caixa.altura
+
+
+@pytest.mark.parametrize("campos_por_item", [1, 2, 0])
+def test_toda_configuracao_do_campo_apagado_tem_gravacao(
+    gabarito: Path, itens: list[ItemGabarito], tmp_path: Path, campos_por_item: int
+) -> None:
+    # Any `campos_por_item` (0 = every critical field) and any subset of methods: a variant
+    # with no recording would be refused with NENHUM_DOCUMENTO and never read, and the run
+    # would still report "0 hallucinations".
+    config = ConfigCampoApagado(campos_por_item=campos_por_item)
+    variantes = asyncio.run(
+        campo_apagado.gerar_variantes(
+            itens, gabarito, tmp_path, config.metodos, None, config.campos_por_item or None
+        )
+    )
+    assert variantes.itens
+    sem_gravacao = [
+        v.arquivo
+        for v in variantes.itens
+        if gravacoes.carregar(gabarito / "gravacoes", v.sha256) is None
+    ]
+    assert sem_gravacao == []
 
 
 def test_variantes_do_campo_apagado_tem_gravacao_honesta(

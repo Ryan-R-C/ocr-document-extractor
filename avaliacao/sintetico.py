@@ -955,10 +955,12 @@ def gerar(
 def _gravar_variantes(
     saida: Path, itens: list[ItemGabarito], gravadas: dict[str, Gravacao]
 ) -> None:
-    """Records a correct reader for every erased-field variant that `avaliar` generates with
-    its default `[campo_apagado]` section, so the fakes read the variant instead of refusing it
-    with NENHUM_DOCUMENTO. Same generation as `avaliar`, so the sha256 match; the variant
-    images themselves are thrown away (`avaliar` makes them again)."""
+    """Records a correct reader for every erased-field variant that `avaliar` can generate,
+    so the fakes read the variant instead of refusing it with NENHUM_DOCUMENTO. Same
+    generation as `avaliar`, so the sha256 match; the variant images themselves are thrown
+    away (`avaliar` makes them again). Every critical field is recorded: the fields are taken
+    in hash order, so any `campos_por_item` (and any subset of methods) picks a subset of
+    these variants."""
     with tempfile.TemporaryDirectory() as temporario:
         variantes = asyncio.run(
             campo_apagado.gerar_variantes(
@@ -967,7 +969,7 @@ def _gravar_variantes(
                 Path(temporario),
                 campo_apagado.METODOS,
                 None,
-                campo_apagado.CAMPOS_POR_ITEM,
+                None,
             )
         )
     for variante in variantes.itens:
