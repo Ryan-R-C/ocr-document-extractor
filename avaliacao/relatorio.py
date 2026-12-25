@@ -105,6 +105,25 @@ def _contagem(contagem: dict[str, int]) -> str:
     return ", ".join(f"{k}: {v}" for k, v in sorted(contagem.items())) or "—"
 
 
+def _linha_campo_apagado(ca: dict[str, Any]) -> str:
+    """The rate counts only the erased fields the VLM read: with none read, the test measured
+    nothing, which is not the same as 0 hallucinations."""
+    lidas, total = ca["lidas"], ca["campos_apagados"]
+    if lidas == 0:
+        return (
+            f"- Alucinações no campo apagado: **não medido** · lidas 0 de {total} "
+            f"(não lidas: {_contagem(ca['motivos_nao_lidas'])})"
+        )
+    linha = (
+        f"- Alucinações no campo apagado: **{ca['alucinacoes']}** · lidas {lidas} de {total} "
+        f"({_pct(ca['taxa_alucinacao'])} das lidas); "
+        f"em documentos aprovados: **{ca['alucinacoes_em_aprovados']}**"
+    )
+    if lidas < total:
+        linha += f" · não lidas: {_contagem(ca['motivos_nao_lidas'])}"
+    return linha
+
+
 def markdown(relatorio: dict[str, Any]) -> str:
     meta = relatorio["execucao"]
     m = relatorio["metricas"]
@@ -263,9 +282,7 @@ def markdown(relatorio: dict[str, Any]) -> str:
         "",
         f"- Variantes: {ca['variantes']} · desfechos: "
         f"{', '.join(f'{k} {v}' for k, v in sorted(ca['desfechos'].items())) or '—'}",
-        f"- Alucinações no campo apagado: **{ca['alucinacoes']}** de {ca['campos_apagados']} "
-        f"({_pct(ca['taxa_alucinacao'])}); "
-        f"em documentos aprovados: **{ca['alucinacoes_em_aprovados']}**",
+        _linha_campo_apagado(ca),
         f"- Pulados por falta de caixa: {meta['campo_apagado_pulados_sem_caixa']} · "
         f"por formato (PDF): {meta['campo_apagado_pulados_formato']}",
     ]
