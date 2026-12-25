@@ -263,10 +263,14 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                 "linha nos CSVs lidos ficaram como estavam; corrija e importe de novo"
             )
         elif sem_linha:
-            print(
-                f"{len(sem_linha)} itens sem linha nos CSVs lidos mantidos; "
-                "use --remover-ausentes para tirá-los:"
+            # A CSV is known only by its file name: the list can hold other deliveries' items.
+            dica = (
+                "corrija os problemas antes de usar --remover-ausentes"
+                if problemas
+                else "a lista inclui os de outras entregas com CSV de mesmo nome, e "
+                "--remover-ausentes tira todos"
             )
+            print(f"{len(sem_linha)} itens sem linha nos CSVs lidos mantidos; {dica}:")
             for arquivo in sem_linha:
                 print(f"  {arquivo}")
         if removidos:

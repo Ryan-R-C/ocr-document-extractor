@@ -20,6 +20,10 @@ from avaliacao.gabarito import ItemGabarito, escrever_manifesto, ler_manifesto, 
 from avaliacao.importador import mesclar_com_anterior
 
 _FIXAS = ["arquivo", "tipo_documento", "subtipo", "uf", "lado", "qualidade", "particao"]
+_AVISO_SEM_LINHA = (
+    "{n} itens sem linha nos CSVs lidos mantidos; a lista inclui os de outras entregas com "
+    "CSV de mesmo nome, e --remover-ausentes tira todos:"
+)
 
 
 def _escrever_csv(
@@ -141,7 +145,10 @@ def test_reimportar_mantem_particoes_e_casos_de_revisao(
     assert itens[removido.sha256].particao == atribuidas[removido.sha256]
     assert "saíram do manifesto" not in saida
     assert f"  {removido.arquivo}" in saida.splitlines()
-    assert "use --remover-ausentes" in saida
+    assert (
+        "1 itens sem linha nos CSVs lidos mantidos; "
+        "corrija os problemas antes de usar --remover-ausentes:"
+    ) in saida.splitlines()
 
     # With the CSV fixed, a clean re-import with the flag applies the removal and lists it.
     _escrever_csv(tmp_path / "gabarito.csv", lote2)
@@ -270,7 +277,8 @@ def test_csvs_de_mesmo_nome_em_pastas_diferentes_nao_somem(
     for item in todos[:12]:
         assert depois[item.sha256] == antes[item.sha256]
     assert "saíram do manifesto" not in saida
-    assert "12 itens sem linha nos CSVs lidos mantidos; use --remover-ausentes" in saida
+    # The hint warns that the list holds the other delivery's items, which the flag would drop.
+    assert _AVISO_SEM_LINHA.format(n=12) in saida.splitlines()
 
 
 def test_csv_so_com_cabecalho_nao_tira_nada(
@@ -300,7 +308,7 @@ def test_remover_ausentes_tira_a_linha_removida(
     saida = capsys.readouterr().out
     assert removido.sha256 in {i.sha256 for i in ler_manifesto(manifesto)}
     assert saida.splitlines()[-2:] == [
-        "1 itens sem linha nos CSVs lidos mantidos; use --remover-ausentes para tirá-los:",
+        _AVISO_SEM_LINHA.format(n=1),
         f"  {removido.arquivo}",
     ]
 
