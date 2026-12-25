@@ -190,8 +190,9 @@ def verificar_conteudo(itens: Iterable[ItemGabarito]) -> list[str]:
       fields in `campos`, so a wrong value approved there would go uncounted and the field
       would leave the denominator. `AUSENTE` and `ILEGIVEL` are answers, not blanks;
     - a value the field normaliser rejects (a date reformatted by a spreadsheet, a CPF
-      without its leading zero): it can never equal a normalised output, so an approved
-      document would count it as an escaped error.
+      without its leading zero): it is compared as raw text and, apart from an ISO date,
+      can never equal a normalised output, so an approved document would count it as an
+      escaped error.
 
     A check and not a model validator, so older manifests and the review flow still load.
     Messages name the file and the field, never the value (invariant 10).

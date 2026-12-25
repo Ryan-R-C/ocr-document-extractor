@@ -86,7 +86,7 @@ def test_valor_que_o_normalizador_recusa_e_um_problema_sem_o_valor(
     problemas = verificar_conteudo([_item(campos=campos)])
     assert len(problemas) == 1
     assert problemas[0].startswith("cpf/0001.png: ")
-    assert campo in problemas[0]
+    assert f"campo {campo} " in problemas[0].removeprefix("cpf/0001.png: ")
     for segredo in (valor, *segredos):
         assert segredo not in problemas[0]
 
