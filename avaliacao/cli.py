@@ -30,6 +30,7 @@ def main_avaliar(argv: list[str] | None = None) -> int:
     from app.providers.custo import PrecoDesconhecido
     from avaliacao import estimativa
     from avaliacao.executor import ConfigAvaliacao, ModoNaoImplementado, avaliar
+    from avaliacao.gabarito import ManifestoInvalido
 
     parser = argparse.ArgumentParser(prog="avaliar", description="Roda a esteira sobre o gabarito.")
     parser.add_argument("--config", type=Path, required=True)
@@ -88,7 +89,7 @@ def main_avaliar(argv: list[str] | None = None) -> int:
         return 3 if previsto.cabe_no_orcamento is False else 0
     try:
         relatorio, pasta = asyncio.run(avaliar(config, args.particao))
-    except ModoNaoImplementado as erro:
+    except (ModoNaoImplementado, ManifestoInvalido) as erro:
         print(f"erro: {erro}", file=sys.stderr)
         return 2
     except estimativa.OrcamentoInsuficiente as erro:
@@ -117,15 +118,8 @@ def main_avaliar(argv: list[str] | None = None) -> int:
 
 
 def main_gabarito(argv: list[str] | None = None) -> int:
-    from avaliacao import campo_apagado, estratificacao, sintetico
-    from avaliacao.gabarito import (
-        Particao,
-        escrever_manifesto,
-        ler_manifesto,
-        verificar_arquivos,
-    )
-    from avaliacao.importador import csv_de_origem, importar_csv, mesclar_com_anterior
-    from avaliacao.particao import FRACAO_HOLDOUT, atribuir_particoes
+    from avaliacao.gabarito import ManifestoInvalido
+    from avaliacao.particao import FRACAO_HOLDOUT
 
     parser = argparse.ArgumentParser(prog="gabarito", description="Ferramentas do gabarito.")
     sub = parser.add_subparsers(dest="comando", required=True)
@@ -183,6 +177,25 @@ def main_gabarito(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    try:
+        return _executar_gabarito(args)
+    except ManifestoInvalido as erro:
+        # Bad input, nothing done; the message carries no value (invariant 10).
+        print(f"erro: {erro}", file=sys.stderr)
+        return 2
+
+
+def _executar_gabarito(args: argparse.Namespace) -> int:
+    from avaliacao import campo_apagado, estratificacao, sintetico
+    from avaliacao.gabarito import (
+        ManifestoInvalido,
+        Particao,
+        escrever_manifesto,
+        ler_manifesto,
+        verificar_arquivos,
+    )
+    from avaliacao.importador import csv_de_origem, importar_csv, mesclar_com_anterior
+    from avaliacao.particao import atribuir_particoes
 
     if args.comando == "sintetico":
         itens = sintetico.gerar(args.saida, args.quantidade, args.semente)
@@ -225,12 +238,8 @@ def main_gabarito(argv: list[str] | None = None) -> int:
             # --remover-ausentes asks to drop the rows gone from the CSVs read.
             try:
                 anteriores = ler_manifesto(args.saida)
-            except ValueError as erro:
-                # Only "<file>:<line>": the validation detail may quote personal data.
-                local = str(erro).split(": ", 1)[0]
-                print(
-                    f"erro: manifesto em --saida ilegível ({local}); nada gravado", file=sys.stderr
-                )
+            except ManifestoInvalido as erro:
+                print(f"erro: manifesto em --saida ilegível; nada gravado: {erro}", file=sys.stderr)
                 return 2
             # A row that failed to import is not a removed row: with problems, drop nothing.
             itens, problemas_mescla, removidos, sem_linha, mudaram = mesclar_com_anterior(

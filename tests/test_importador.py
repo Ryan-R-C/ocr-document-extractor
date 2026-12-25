@@ -674,5 +674,7 @@ def test_manifesto_ilegivel_nao_e_sobrescrito(
     assert _importar(tmp_path / "lote.csv", dir_gabarito, manifesto) == 2
     saida = capsys.readouterr()
     assert manifesto.read_text(encoding="utf-8") == conteudo
-    assert "importado.jsonl:1" in saida.err
+    # The line, then the path and type of each problem: never the values.
+    assert "importado.jsonl:1: sha256: missing;" in saida.err
+    assert "nada gravado" in saida.err
     assert cpf not in saida.out + saida.err
