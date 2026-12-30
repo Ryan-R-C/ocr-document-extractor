@@ -21,9 +21,8 @@ from __future__ import annotations
 import contextlib
 import csv
 from collections.abc import Collection
-from itertools import zip_longest
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from app.schemas.campos import CAMPOS_POR_SUBTIPO
 from avaliacao.gabarito import ItemGabarito, Particao, ValorGabarito, sha256_arquivo
@@ -160,11 +159,16 @@ def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarit
     problemas: list[str] = []
     cabecalho, registros = _ler_registros(caminho_csv.name, _ler_linhas(caminho_csv))
     for numero, celulas in registros:
-        # Missing cells are None, as csv.DictReader leaves them.
-        linha: dict[str | None, Any] = dict(zip_longest(cabecalho, celulas))
+        linha = dict(zip(cabecalho, celulas, strict=False))  # the counts are checked below
         if not (linha.get("arquivo") or "").strip():
             continue  # linha em branco (o Excel costuma deixar algumas no fim)
         try:
+            # A cell too many or too few moves every value after it into another column.
+            # Empty cells past the last column (a stray ";" at the end) change nothing.
+            if len(celulas) < len(cabecalho) or any(c.strip() for c in celulas[len(cabecalho) :]):
+                raise ValueError(
+                    f"{len(celulas)} células para {len(cabecalho)} colunas no cabeçalho"
+                )
             caminho = dir_imagens / linha["arquivo"]
             if not caminho.is_file():
                 raise ValueError("arquivo não encontrado")

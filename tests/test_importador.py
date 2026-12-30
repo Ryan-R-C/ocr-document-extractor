@@ -855,3 +855,35 @@ def test_csv_com_bom_utf8_importa(tmp_path: Path) -> None:
     assert [(i.arquivo, i.sha256) for i in ler_manifesto(manifesto)] == [
         (i.arquivo, i.sha256) for i in todos
     ]
+
+
+def test_linha_com_celulas_a_menos_ou_a_mais_e_problema(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A cell too many or too few shifts the values into other columns: the row is refused."""
+    imagens = tmp_path / "imagens"
+    imagens.mkdir()
+    for n, nome in enumerate("abcd"):
+        Image.new("RGB", (40, 30), (n * 60, 0, 0)).save(imagens / f"{nome}.png")
+    fixas = "CPF;CPF_CARTAO;SP;FRENTE;foto"
+    caminho_csv = tmp_path / "lote.csv"
+    caminho_csv.write_text(
+        f"{_CABECALHO}\n"
+        f"a.png;{fixas};{_NOME_CELULA}\n"  # the CPF cell left out: the name moves into cpf
+        f"b.png;{fixas};;{_CPF_CELULA};{_NOME_CELULA}\n"  # one ";" too many
+        "c.png;CPF;CPF_CARTAO\n"  # cut short (crashed with AttributeError)
+        f"d.png;{fixas};{_CPF_CELULA};{_NOME_CELULA};;\n",  # empty cells past the end: fine
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert _importar(caminho_csv, imagens, tmp_path / "manifesto.jsonl") == 1
+    saida = capsys.readouterr()
+    assert saida.out.splitlines()[:4] == [
+        "1 itens importados; 3 problemas",
+        "  lote.csv: linha 2: ValueError: 7 células para 8 colunas no cabeçalho",
+        "  lote.csv: linha 3: ValueError: 9 células para 8 colunas no cabeçalho",
+        "  lote.csv: linha 4: ValueError: 3 células para 8 colunas no cabeçalho",
+    ]
+    assert [i.arquivo for i in ler_manifesto(tmp_path / "manifesto.jsonl")] == ["d.png"]
+    assert _CPF_CELULA not in saida.out + saida.err
+    assert NOME_SINTETICO not in saida.out + saida.err

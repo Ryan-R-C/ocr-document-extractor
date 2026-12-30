@@ -192,7 +192,10 @@ row: it names the file and the kind of problem, never a cell value
 (`lote.csv: colunas obrigatórias ausentes: arquivo`, `lote.csv: não é UTF-8 (salve como CSV
 UTF-8)`). None of its rows is imported, the other CSVs still are, and the run exits with
 code 1. The file does not count as read, so its old items stay as they are, even with
-`--remover-ausentes`. A UTF-8 BOM, which Excel's "CSV UTF-8" adds, is fine.
+`--remover-ausentes`. A UTF-8 BOM, which Excel's "CSV UTF-8" adds, is fine. A row with a
+cell too many or too few is refused on its own (`lote.csv: linha 3: ValueError: 9 células
+para 8 colunas no cabeçalho`), since every value after the gap would land in another column;
+empty cells past the last column are fine.
 
 **Re-importing a grown batch.** When `--saida` already exists, `importar-csv` merges with it
 (`mesclar_com_anterior` in `avaliacao/importador.py`) instead of starting over, and by
