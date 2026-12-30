@@ -8,21 +8,46 @@ Formato esperado do CSV (uma linha por imagem, UTF-8, separador `,` ou `;`):
 Se o gabarito existente estiver em outro formato, este módulo ganha um leitor novo;
 o manifesto de saída é sempre o mesmo.
 
+A file that cannot be read as a whole (not UTF-8, empty, no header, an unknown separator,
+a required column missing or a column repeated, a quote left open) raises `CsvInvalido`
+and none of its rows is imported.
+
 Re-importing over an existing manifest goes through `mesclar_com_anterior`: an assigned
 partition never changes, and no previous item is dropped unless the caller asks for it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import csv
 from collections.abc import Collection
 from pathlib import Path
 from typing import NamedTuple
 
+from app.schemas.campos import CAMPOS_POR_SUBTIPO
 from avaliacao.gabarito import ItemGabarito, Particao, ValorGabarito, sha256_arquivo
 
 _FIXAS = ("arquivo", "tipo_documento", "subtipo", "uf", "lado", "qualidade")
+_COLUNAS_CONHECIDAS = frozenset(
+    {*_FIXAS, "particao"}
+    | {
+        f"{prefixo}:{definicao.nome}"
+        for definicoes in CAMPOS_POR_SUBTIPO.values()
+        for definicao in definicoes
+        for prefixo in ("campo", "caixa")
+    }
+)
 ORIGEM_IMPORTADO = "importado:"
+
+
+class CsvInvalido(ValueError):
+    """A CSV that cannot be read as a whole, so none of its rows is imported. The message
+    names the file and the kind of problem, never a cell value (invariant 10)."""
+
+    def __init__(self, arquivo: str, motivo: str) -> None:
+        self.arquivo = arquivo
+        self.motivo = motivo
+        super().__init__(f"{arquivo}: {motivo}")
 
 
 class Mesclagem(NamedTuple):
@@ -58,20 +83,92 @@ def _valor(texto: str, caixa: str | None) -> ValorGabarito | None:
     return ValorGabarito.model_validate({"valor": texto, "caixa": caixa_t})
 
 
+def _ler_linhas(caminho_csv: Path) -> list[str]:
+    motivo = ""
+    try:
+        dados = caminho_csv.read_bytes()
+    except OSError as erro:
+        motivo = f"não foi possível ler ({type(erro).__name__})"  # not str(): it has the path
+    else:
+        try:
+            return dados.decode("utf-8-sig").splitlines()  # a BOM, as Excel saves, is dropped
+        except UnicodeDecodeError:
+            motivo = "não é UTF-8 (salve como CSV UTF-8)"
+    # Raised outside the `except` blocks: a UnicodeDecodeError holds the bytes of the file in
+    # `.object`, and would otherwise be the hidden __context__ of this error.
+    raise CsvInvalido(caminho_csv.name, motivo)
+
+
+def _ler_registros(
+    nome_csv: str, linhas: list[str]
+) -> tuple[list[str], list[tuple[int, list[str]]]]:
+    """Header and (line, cells) of each row, for the whole file before any row is imported.
+    `line` is the physical line where the row starts."""
+    if not any(texto.strip() for texto in linhas):
+        raise CsvInvalido(nome_csv, "arquivo vazio")
+    if not linhas[0].strip():
+        raise CsvInvalido(nome_csv, "linha 1 em branco (o cabeçalho vai na linha 1)")
+    dialeto: type[csv.Dialect] | None = None
+    with contextlib.suppress(csv.Error):  # neither separator in the header
+        dialeto = csv.Sniffer().sniff(linhas[0], delimiters=",;")
+    if dialeto is None:
+        raise CsvInvalido(nome_csv, "separador não reconhecido na linha 1 (use , ou ;)")
+    # strict: a quote still open at the end of the file is an error, not one huge last cell.
+    leitor = csv.reader(linhas, dialect=dialeto, strict=True)
+    registros: list[tuple[int, list[str]]] = []
+    quebrado: int | None = None
+    while True:
+        inicio = leitor.line_num + 1
+        try:
+            celulas = next(leitor)
+        except StopIteration:
+            break
+        except csv.Error:  # its message quotes no cell, but the file is refused all the same
+            quebrado = inicio
+            break
+        if leitor.line_num != inicio:
+            # A row over several lines: a quote left open swallowed the rows up to the next
+            # quote into one cell, or a cell holds a line break (which would be lost).
+            quebrado = inicio
+            break
+        if celulas:  # an empty line gives no cells
+            registros.append((inicio, celulas))
+    if quebrado is not None:
+        raise CsvInvalido(
+            nome_csv, f"aspas sem fechar ou célula com quebra de linha a partir da linha {quebrado}"
+        )
+    (_, cabecalho), *dados = registros
+    faltando = [c for c in _FIXAS if c not in cabecalho]
+    if faltando:
+        raise CsvInvalido(nome_csv, f"colunas obrigatórias ausentes: {', '.join(faltando)}")
+    # A repeated column would keep only one of its values. A name the code does not define
+    # may be a value typed in the header row, so it shows as `?`.
+    repetidas = dict.fromkeys(
+        c if c in _COLUNAS_CONHECIDAS else "?" for c in cabecalho if c and cabecalho.count(c) > 1
+    )
+    if repetidas:
+        raise CsvInvalido(nome_csv, f"colunas repetidas: {', '.join(repetidas)}")
+    return cabecalho, dados
+
+
 def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarito], list[str]]:
-    """Lê o CSV e devolve (itens válidos, problemas). `arquivo` é relativo a `dir_imagens`."""
+    """Lê o CSV e devolve (itens válidos, problemas). `arquivo` é relativo a `dir_imagens`.
+
+    Raises `CsvInvalido` when the file cannot be read as a whole."""
     itens: list[ItemGabarito] = []
     problemas: list[str] = []
-    amostra = caminho_csv.read_text(encoding="utf-8-sig")
-    dialeto = csv.Sniffer().sniff(amostra.splitlines()[0], delimiters=",;")
-    leitor = csv.DictReader(amostra.splitlines(), dialect=dialeto)
-    faltando = [c for c in _FIXAS if c not in (leitor.fieldnames or [])]
-    if faltando:
-        raise ValueError(f"colunas obrigatórias ausentes: {faltando}")
-    for numero, linha in enumerate(leitor, start=2):
+    cabecalho, registros = _ler_registros(caminho_csv.name, _ler_linhas(caminho_csv))
+    for numero, celulas in registros:
+        linha = dict(zip(cabecalho, celulas, strict=False))  # the counts are checked below
         if not (linha.get("arquivo") or "").strip():
             continue  # linha em branco (o Excel costuma deixar algumas no fim)
         try:
+            # A cell too many or too few moves every value after it into another column.
+            # Empty cells past the last column (a stray ";" at the end) change nothing.
+            if len(celulas) < len(cabecalho) or any(c.strip() for c in celulas[len(cabecalho) :]):
+                raise ValueError(
+                    f"{len(celulas)} células para {len(cabecalho)} colunas no cabeçalho"
+                )
             caminho = dir_imagens / linha["arquivo"]
             if not caminho.is_file():
                 raise ValueError("arquivo não encontrado")
