@@ -195,7 +195,12 @@ def _executar_gabarito(args: argparse.Namespace) -> int:
         verificar_arquivos,
         verificar_conteudo,
     )
-    from avaliacao.importador import csv_de_origem, importar_csv, mesclar_com_anterior
+    from avaliacao.importador import (
+        CsvInvalido,
+        csv_de_origem,
+        importar_csv,
+        mesclar_com_anterior,
+    )
     from avaliacao.particao import atribuir_particoes
 
     if args.comando == "sintetico":
@@ -219,8 +224,16 @@ def _executar_gabarito(args: argparse.Namespace) -> int:
             return 2
         itens, problemas = [], []
         vistos: dict[str, str] = {}
+        recusados: set[Path] = set()
         for caminho_csv in arquivos_csv:
-            novos, problemas_csv = importar_csv(caminho_csv, args.imagens)
+            try:
+                novos, problemas_csv = importar_csv(caminho_csv, args.imagens)
+            except CsvInvalido as erro:
+                # A file that cannot be read is one more problem, as a bad row is: the other
+                # CSVs still import, and its old items stay as they are.
+                problemas.append(str(erro))
+                recusados.add(caminho_csv)
+                continue
             problemas += [f"{caminho_csv.name}: {p}" for p in problemas_csv]
             for item in novos:
                 if item.arquivo in vistos:
@@ -230,7 +243,9 @@ def _executar_gabarito(args: argparse.Namespace) -> int:
                     continue
                 vistos[item.arquivo] = caminho_csv.name
                 itens.append(item)
-        lidos = {c.name for c in arquivos_csv}
+        # A refused file was not read: its items are never "without a row" nor removed. A CSV is
+        # known only by its name, so a name another file of this run was read under still is.
+        lidos = {c.name for c in arquivos_csv if c not in recusados}
         removidos: list[str] = []
         sem_linha: list[str] = []
         mudaram: list[tuple[str, Particao | None]] = []

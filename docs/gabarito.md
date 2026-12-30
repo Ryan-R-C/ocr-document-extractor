@@ -185,6 +185,15 @@ qualidade[, particao]`, mais `campo:<nome>` (valor, `AUSENTE` ou `ILEGIVEL`) e, 
 `caixa:<nome>` (`x,y,largura,altura`). Ele nunca altera os originais. Se o gabarito
 existente estiver em outro formato, basta escrever outro leitor para o mesmo manifesto.
 
+**A CSV that cannot be read.** A file that cannot be opened, is not UTF-8, is empty, has a
+blank line 1, has neither `,` nor `;` in its header, lacks a required column, repeats a
+column, or has a quote left open (or a cell with a line break) is one more problem, like a bad
+row: it names the file and the kind of problem, never a cell value
+(`lote.csv: colunas obrigatórias ausentes: arquivo`, `lote.csv: não é UTF-8 (salve como CSV
+UTF-8)`). None of its rows is imported, the other CSVs still are, and the run exits with
+code 1. The file does not count as read, so its old items stay as they are, even with
+`--remover-ausentes`. A UTF-8 BOM, which Excel's "CSV UTF-8" adds, is fine.
+
 **Re-importing a grown batch.** When `--saida` already exists, `importar-csv` merges with it
 (`mesclar_com_anterior` in `avaliacao/importador.py`) instead of starting over, and by
 default it drops nothing: every previous item stays, partition included. A row takes the

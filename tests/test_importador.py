@@ -17,7 +17,8 @@ from PIL import Image
 from avaliacao import sintetico
 from avaliacao.cli import main_gabarito
 from avaliacao.gabarito import ItemGabarito, escrever_manifesto, ler_manifesto, sha256_arquivo
-from avaliacao.importador import mesclar_com_anterior
+from avaliacao.importador import CsvInvalido, importar_csv, mesclar_com_anterior
+from tests.conftest import NOME_SINTETICO, cpf_sintetico
 
 _FIXAS = ["arquivo", "tipo_documento", "subtipo", "uf", "lado", "qualidade", "particao"]
 _AVISO_SEM_LINHA = (
@@ -699,3 +700,158 @@ def test_caixa_invalida_nao_expoe_a_celula(
     saida = capsys.readouterr()
     assert cpf not in saida.out + saida.err
     assert "linha 2: ValueError: caixa inválida (use x,y,largura,altura)" in saida.out
+
+
+# A whole CSV that cannot be read. Its cells hold a synthetic CPF and name, which no message
+# may quote (invariant 10).
+_CPF_CELULA = cpf_sintetico(23)
+_NOME_CELULA = f"{NOME_SINTETICO} JOÃO"  # non-ASCII, so a Latin-1 save is not UTF-8
+_CABECALHO = "arquivo;tipo_documento;subtipo;uf;lado;qualidade;campo:cpf;campo:nome"
+
+
+def _csv_malformado(caso: str, itens: list[ItemGabarito]) -> bytes:
+    """A CSV with a row for each of `itens`, broken as `caso` says."""
+    linhas = [
+        f"{i.arquivo};{i.tipo_documento.value};{i.subtipo.value};{i.uf.value};"
+        f"{i.lado.value};{i.qualidade};{_CPF_CELULA};{_NOME_CELULA}"
+        for i in itens
+    ]
+    cabecalho = _CABECALHO
+    if caso == "vazio":
+        return b""
+    if caso == "so_linhas_em_branco":
+        return b"\r\n\r\n   \r\n"
+    if caso == "linha_1_em_branco":
+        linhas = ["", cabecalho, *linhas]
+    elif caso == "separador_tab":
+        linhas = [c.replace(";", "\t") for c in [cabecalho, *linhas]]
+    elif caso == "sem_coluna_arquivo":
+        linhas = [c.split(";", 1)[1] for c in [cabecalho, *linhas]]
+    elif caso == "coluna_repetida":
+        linhas = [f"{cabecalho};campo:cpf", *(f"{c};{_CPF_CELULA}" for c in linhas)]
+    elif caso == "valor_repetido_no_cabecalho":
+        # A value typed in the header row: the message must not quote it.
+        linhas = [f"{cabecalho};{_NOME_CELULA};{_NOME_CELULA}", *(f"{c};;" for c in linhas)]
+    elif caso == "aspas_sem_fechar_no_fim":
+        linhas = [cabecalho, *linhas[:-1], linhas[-1].replace(_NOME_CELULA, f'"{_NOME_CELULA}')]
+    elif caso == "aspas_sem_fechar_no_meio":
+        # A later quote closes it: the rows in between would become one cell, silently.
+        primeira, *resto = linhas
+        linhas = [
+            cabecalho,
+            primeira.replace(_NOME_CELULA, f'"{_NOME_CELULA}'),
+            *resto[:-1],
+            resto[-1].replace(_NOME_CELULA, f'"{_NOME_CELULA}"'),
+        ]
+    else:
+        linhas = [cabecalho, *linhas]
+    texto = "\r\n".join(linhas) + "\r\n"
+    return texto.encode("latin-1" if caso == "nao_utf8" else "utf-8")
+
+
+@pytest.mark.parametrize(
+    ("caso", "motivo"),
+    [
+        ("vazio", "arquivo vazio"),
+        ("so_linhas_em_branco", "arquivo vazio"),
+        ("nao_utf8", "não é UTF-8 (salve como CSV UTF-8)"),
+        ("linha_1_em_branco", "linha 1 em branco (o cabeçalho vai na linha 1)"),
+        ("separador_tab", "separador não reconhecido na linha 1 (use , ou ;)"),
+        ("sem_coluna_arquivo", "colunas obrigatórias ausentes: arquivo"),
+        ("coluna_repetida", "colunas repetidas: campo:cpf"),
+        ("valor_repetido_no_cabecalho", "colunas repetidas: ?"),
+        (
+            "aspas_sem_fechar_no_fim",
+            "aspas sem fechar ou célula com quebra de linha a partir da linha 3",
+        ),
+        (
+            "aspas_sem_fechar_no_meio",
+            "aspas sem fechar ou célula com quebra de linha a partir da linha 2",
+        ),
+    ],
+)
+def test_csv_malformado_e_um_problema_e_nao_mexe_no_manifesto(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caso: str, motivo: str
+) -> None:
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=4)
+    lote_a, lote_b = todos[:2], todos[2:]
+    manifesto = dir_gabarito / "importado.jsonl"
+    csv_a, csv_b = tmp_path / "lote_a.csv", tmp_path / "lote_b.csv"
+    _escrever_csv(csv_a, lote_a)
+    _escrever_csv(csv_b, lote_b)
+    ambos = ["importar-csv", "--csv", str(csv_a), "--csv", str(csv_b),
+             "--imagens", str(dir_gabarito), "--saida", str(manifesto)]  # fmt: skip
+    assert main_gabarito(ambos) == 0
+    assert main_gabarito(["particionar", "--manifesto", str(manifesto)]) == 0
+    bytes_antes = manifesto.read_bytes()
+    antes = {i.sha256: i for i in ler_manifesto(manifesto)}
+    csv_b.write_bytes(_csv_malformado(caso, lote_b))
+
+    # The file is refused as a whole, and the error hides no other one: a UnicodeDecodeError
+    # would carry the bytes of the file in `.object`.
+    with pytest.raises(CsvInvalido) as recusa:
+        importar_csv(csv_b, dir_gabarito)
+    assert str(recusa.value) == f"lote_b.csv: {motivo}"
+    assert recusa.value.__context__ is None
+    assert recusa.value.__cause__ is None
+
+    # Alone: one problem, as a bad row is, and the existing manifest stays byte for byte.
+    capsys.readouterr()
+    assert _importar(csv_b, dir_gabarito, manifesto) == 1
+    sozinho = capsys.readouterr()
+    assert sozinho.out.splitlines()[:2] == [
+        "0 itens importados; 1 problemas",
+        f"  lote_b.csv: {motivo}",
+    ]
+    assert manifesto.read_bytes() == bytes_antes
+
+    # Next to a good CSV that lost a row, with --remover-ausentes: the good one imports, and
+    # the refused one does not count as read, so none of its items is listed or removed.
+    removido = lote_a[0]
+    _escrever_csv(csv_a, lote_a[1:])
+    assert main_gabarito([*ambos, "--remover-ausentes"]) == 1
+    junto = capsys.readouterr()
+    linhas = junto.out.splitlines()
+    assert linhas[:2] == [
+        f"{len(lote_a) - 1} itens importados; 1 problemas",
+        f"  lote_b.csv: {motivo}",
+    ]
+    depois = {i.sha256: i for i in ler_manifesto(manifesto)}
+    assert set(depois) == set(antes)
+    for item in [*lote_b, removido]:
+        assert depois[item.sha256] == antes[item.sha256]
+    assert f"{len(lote_b)} itens de CSVs não lidos agora mantidos como estavam" in linhas
+    assert junto.out.count("remoções não aplicadas por causa dos problemas: 1 itens sem linha") == 1
+    assert "saíram do manifesto" not in junto.out
+
+    for texto in (sozinho.out, sozinho.err, junto.out, junto.err, str(recusa.value)):
+        assert _CPF_CELULA not in texto
+        assert NOME_SINTETICO not in texto
+
+
+def test_csv_que_nao_existe_e_um_problema(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dir_gabarito = tmp_path / "gabarito"
+    sintetico.gerar(dir_gabarito, quantidade=2)
+    capsys.readouterr()
+    assert _importar(tmp_path / "lote.csv", dir_gabarito, tmp_path / "manifesto.jsonl") == 1
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "0 itens importados; 1 problemas",
+        "  lote.csv: não foi possível ler (FileNotFoundError)",
+    ]
+
+
+def test_csv_com_bom_utf8_importa(tmp_path: Path) -> None:
+    """Excel's "CSV UTF-8" starts with a BOM, which must not stick to the `arquivo` column."""
+    dir_gabarito = tmp_path / "gabarito"
+    todos = sintetico.gerar(dir_gabarito, quantidade=4)
+    caminho_csv = tmp_path / "lote.csv"
+    _escrever_csv(caminho_csv, todos)
+    caminho_csv.write_bytes(b"\xef\xbb\xbf" + caminho_csv.read_bytes())
+    manifesto = tmp_path / "manifesto.jsonl"
+    assert _importar(caminho_csv, dir_gabarito, manifesto) == 0
+    assert [(i.arquivo, i.sha256) for i in ler_manifesto(manifesto)] == [
+        (i.arquivo, i.sha256) for i in todos
+    ]
