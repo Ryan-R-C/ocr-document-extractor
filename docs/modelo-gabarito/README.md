@@ -143,7 +143,9 @@ uv run gabarito estratificar --manifesto gabarito/manifesto.jsonl --saida gabari
   - campo de outro subtipo;
   - valor fora da lista nas colunas fixas;
   - a mesma imagem em dois CSVs.
-- **Validar:** confere os arquivos e os hashes.
+- **Validar:** confere os arquivos e os hashes, se todo campo crítico tem valor, `AUSENTE`
+  ou `ILEGIVEL`, e se cada valor passa no normalizador do campo (data `DD/MM/AAAA`, CPF
+  com 11 dígitos). Também não mostra o conteúdo.
 - **Estratificar:** mostra as combinações com poucos exemplos.
 
 O `particionar`, que sorteia ajuste e holdout, roda depois, uma única vez.

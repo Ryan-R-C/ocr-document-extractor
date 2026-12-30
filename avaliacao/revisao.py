@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,14 +37,16 @@ from app.armazenamento import auditoria
 from app.armazenamento.modelos import CasoRevisao
 from app.armazenamento.objetos import Objetos
 from app.armazenamento.repositorio import Repositorio
-from app.schemas.campos import campos_do_subtipo
+from app.schemas.campos import SUBTIPOS_POR_TIPO, campos_do_subtipo, definicao
 from avaliacao.gabarito import (
     ItemGabarito,
+    ManifestoInvalido,
     Particao,
     Qualidade,
     ValorGabarito,
     escrever_manifesto,
     ler_manifesto,
+    problemas_de_validacao,
 )
 
 ARQUIVO_CORRECAO = "correcao.json"
@@ -55,15 +58,19 @@ class ErroRevisao(ValueError):
     pass
 
 
+# Like the ground-truth models, a second layer: a ValidationError of these models never quotes
+# the values it got (invariant 10). Pydantic reads the setting from the model validated, so
+# both need it. The error path still holds the keys of `correcao.json`, which is why
+# `importar` reports with `problemas_de_validacao` and never prints the error itself.
 class CampoCorrigido(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     status: str | None = None
     valor: str | None = None
 
 
 class Correcao(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     id_caso: str
     tipo_documento: TipoDocumento
@@ -153,10 +160,15 @@ def _gravar_json(caminho: Path, dados: Any) -> None:
 def _validar(correcao: Correcao) -> dict[str, ValorGabarito]:
     if correcao.subtipo is Subtipo.NAO_IDENTIFICADO:
         raise ErroRevisao("subtipo NAO_IDENTIFICADO não entra no gabarito")
+    if correcao.subtipo not in SUBTIPOS_POR_TIPO[correcao.tipo_documento]:
+        raise ErroRevisao(
+            f"subtipo {correcao.subtipo.value} não pertence a {correcao.tipo_documento.value}"
+        )
     if correcao.qualidade is None:
         raise ErroRevisao("preencha `qualidade` (foto, xerox ou print)")
     esperados = {d.nome for d in campos_do_subtipo(correcao.subtipo)}
-    fora = sorted(set(correcao.campos) - esperados)
+    # A key of `campos` is data: named only when it is a field of some subtype.
+    fora = sorted(_nome_conhecido(n) for n in set(correcao.campos) - esperados)
     if fora:
         raise ErroRevisao(f"campos fora do subtipo {correcao.subtipo.value}: {fora}")
     faltando = sorted(
@@ -164,15 +176,46 @@ def _validar(correcao: Correcao) -> dict[str, ValorGabarito]:
     )
     if faltando:
         raise ErroRevisao(f"campos sem status: {faltando}")
-    campos: dict[str, ValorGabarito] = {}
-    for nome, campo in correcao.campos.items():
-        try:
-            campos[nome] = ValorGabarito(status=campo.status, valor=campo.valor)
-        except ValidationError as erro:
-            # Mensagem sem o valor (dado pessoal): só o campo e o tipo do problema.
-            tipos = ", ".join(sorted({e["type"] for e in erro.errors()}))
-            raise ErroRevisao(f"campo {nome}: correção inválida ({tipos})") from None
-    return campos
+    # Every key is in `esperados` by now: `nome` is a field name, not data.
+    return {nome: _valor_do_gabarito(nome, campo) for nome, campo in correcao.campos.items()}
+
+
+def _nome_conhecido(nome: str) -> str:
+    return nome if any(definicao(s, nome) is not None for s in Subtipo) else "?"
+
+
+def _valor_do_gabarito(nome: str, campo: CampoCorrigido) -> ValorGabarito:
+    try:
+        return ValorGabarito(status=campo.status, valor=campo.valor)
+    except ValidationError as erro:
+        # Only the field and the error type: never the value (personal data).
+        tipos = ", ".join(sorted({e["type"] for e in erro.errors(include_input=False)}))
+    # Raised outside the `except` block, so the ValidationError is not even the hidden
+    # __context__ of this error.
+    raise ErroRevisao(f"campo {nome}: correção inválida ({tipos})")
+
+
+def _ler_correcao(caminho: Path) -> Correcao:
+    # Bytes, decoded by pydantic: a file that is not UTF-8 is one more json_invalid, not a
+    # UnicodeDecodeError that carries the whole file.
+    conteudo = caminho.read_bytes()
+    try:
+        return Correcao.model_validate_json(conteudo)
+    except ValidationError as erro:
+        problemas = problemas_de_validacao(erro, Correcao, CampoCorrigido)
+    # Raised outside the `except` block, so the ValidationError (which quotes the reviewer's
+    # values) is not even the hidden __context__ of this error.
+    raise ErroRevisao(f"{ARQUIVO_CORRECAO} inválido: {'; '.join(problemas)}")
+
+
+def _item_do_gabarito(dados: dict[str, Any]) -> ItemGabarito:
+    try:
+        return ItemGabarito.model_validate(dados)
+    except ValidationError as erro:
+        problemas = problemas_de_validacao(erro, ItemGabarito, ValorGabarito)
+    # Raised outside the `except` block, so the ValidationError is not even the hidden
+    # __context__ of this error.
+    raise ErroRevisao(f"item do gabarito inválido: {'; '.join(problemas)}")
 
 
 def importar(
@@ -184,13 +227,7 @@ def importar(
     agora: datetime | None = None,
 ) -> ItemGabarito:
     agora = agora or datetime.now(UTC)
-    try:
-        correcao = Correcao.model_validate_json(
-            (pasta_caso / ARQUIVO_CORRECAO).read_text(encoding="utf-8")
-        )
-    except ValidationError as erro:
-        locais = sorted({".".join(str(p) for p in e["loc"]) for e in erro.errors()})
-        raise ErroRevisao(f"correcao.json inválido em: {locais}") from None
+    correcao = _ler_correcao(pasta_caso / ARQUIVO_CORRECAO)
     caso = json.loads((pasta_caso / ARQUIVO_CASO).read_text(encoding="utf-8"))
     if caso["id_caso"] != correcao.id_caso:
         raise ErroRevisao("correcao.json é de outro caso")
@@ -208,22 +245,28 @@ def importar(
     itens = ler_manifesto(manifesto) if manifesto.exists() else []
     if any(i.sha256 == sha for i in itens):
         raise ErroRevisao("imagem já está no gabarito")
+    if repositorio is not None and repositorio.obter_caso(correcao.id_caso) is None:
+        raise ErroRevisao("caso não está no banco; use --sem-banco para importar sem marcar")
     relativo = f"imagens/revisao/{correcao.id_caso}{imagens[0].suffix.lower()}"
+    # The item and the case row are checked before anything is written: a refused
+    # correction leaves no image behind and the manifest as it was.
+    item = _item_do_gabarito(
+        {
+            "arquivo": relativo,
+            "sha256": sha,
+            "tipo_documento": correcao.tipo_documento,
+            "subtipo": correcao.subtipo,
+            "uf": correcao.uf,
+            "lado": correcao.lado,
+            "qualidade": correcao.qualidade,
+            "particao": particao,
+            "campos": campos,
+            "origem": f"revisao:{correcao.id_caso}",
+        }
+    )
     destino = dir_gabarito / relativo
     destino.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(imagens[0], destino)
-    item = ItemGabarito(
-        arquivo=relativo,
-        sha256=sha,
-        tipo_documento=correcao.tipo_documento,
-        subtipo=correcao.subtipo,
-        uf=correcao.uf,
-        lado=correcao.lado,
-        qualidade=correcao.qualidade,
-        particao=particao,
-        campos=campos,
-        origem=f"revisao:{correcao.id_caso}",
-    )
     escrever_manifesto(manifesto, [*itens, item])
     if repositorio is not None:
         repositorio.marcar_conferido(correcao.id_caso, agora)
@@ -264,6 +307,10 @@ def main(argv: list[str] | None = None) -> int:
     except ErroRevisao as erro:
         print(f"erro: {erro}")
         return 1
+    except ManifestoInvalido as erro:
+        # Same as every command that reads the manifest: exit 2, nothing written, no value.
+        print(f"erro: {erro}", file=sys.stderr)
+        return 2
     print(f"caso importado: {item.arquivo} (partição {item.particao})")
     return 0
 

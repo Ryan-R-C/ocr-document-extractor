@@ -6,7 +6,7 @@ avaliar --config <arquivo.toml> --particao <ajuste|holdout> [--modo padrao|batch
 
 gabarito sintetico    --saida DIR [--quantidade N] [--semente S]
 gabarito modelo       --saida DIR   (modelos em branco, um CSV por subtipo)
-gabarito importar-csv --csv ARQ|DIR [--csv …] --imagens DIR --saida MANIFESTO
+gabarito importar-csv --csv ARQ|DIR [--csv …] --imagens DIR --saida MANIFESTO [--remover-ausentes]
 gabarito particionar  --manifesto ARQ [--fracao 0.2]
 gabarito validar      --manifesto ARQ
 gabarito estratificar --manifesto ARQ --saida DIR [--minimo 5]
@@ -30,6 +30,7 @@ def main_avaliar(argv: list[str] | None = None) -> int:
     from app.providers.custo import PrecoDesconhecido
     from avaliacao import estimativa
     from avaliacao.executor import ConfigAvaliacao, ModoNaoImplementado, avaliar
+    from avaliacao.gabarito import ManifestoInvalido
 
     parser = argparse.ArgumentParser(prog="avaliar", description="Roda a esteira sobre o gabarito.")
     parser.add_argument("--config", type=Path, required=True)
@@ -88,7 +89,7 @@ def main_avaliar(argv: list[str] | None = None) -> int:
         return 3 if previsto.cabe_no_orcamento is False else 0
     try:
         relatorio, pasta = asyncio.run(avaliar(config, args.particao))
-    except ModoNaoImplementado as erro:
+    except (ModoNaoImplementado, ManifestoInvalido) as erro:
         print(f"erro: {erro}", file=sys.stderr)
         return 2
     except estimativa.OrcamentoInsuficiente as erro:
@@ -117,10 +118,8 @@ def main_avaliar(argv: list[str] | None = None) -> int:
 
 
 def main_gabarito(argv: list[str] | None = None) -> int:
-    from avaliacao import campo_apagado, estratificacao, sintetico
-    from avaliacao.gabarito import escrever_manifesto, ler_manifesto, verificar_arquivos
-    from avaliacao.importador import importar_csv
-    from avaliacao.particao import FRACAO_HOLDOUT, atribuir_particoes
+    from avaliacao.gabarito import ManifestoInvalido
+    from avaliacao.particao import FRACAO_HOLDOUT
 
     parser = argparse.ArgumentParser(prog="gabarito", description="Ferramentas do gabarito.")
     sub = parser.add_subparsers(dest="comando", required=True)
@@ -142,13 +141,24 @@ def main_gabarito(argv: list[str] | None = None) -> int:
         help="CSV ou pasta com CSVs; repita para vários (um por subtipo, por exemplo)",
     )
     p.add_argument("--imagens", type=Path, required=True)
-    p.add_argument("--saida", type=Path, required=True)
+    p.add_argument(
+        "--saida",
+        type=Path,
+        required=True,
+        help="manifesto; se já existir, mantém os itens dele e as partições atribuídas",
+    )
+    p.add_argument(
+        "--remover-ausentes",
+        action="store_true",
+        help="tira do manifesto os itens de um CSV lido agora (pelo nome do arquivo) que não "
+        "têm mais linha nele; nada sai se houver problemas",
+    )
 
     p = sub.add_parser("particionar", help="atribui ajuste/holdout aos itens sem partição")
     p.add_argument("--manifesto", type=Path, required=True)
     p.add_argument("--fracao", type=float, default=FRACAO_HOLDOUT)
 
-    p = sub.add_parser("validar", help="confere arquivos e hashes do manifesto")
+    p = sub.add_parser("validar", help="confere arquivos, hashes e conteúdo do manifesto")
     p.add_argument("--manifesto", type=Path, required=True)
 
     p = sub.add_parser("estratificar", help="relatório subtipo × UF × qualidade")
@@ -167,6 +177,26 @@ def main_gabarito(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    try:
+        return _executar_gabarito(args)
+    except ManifestoInvalido as erro:
+        # Bad input, nothing done; the message carries no value (invariant 10).
+        print(f"erro: {erro}", file=sys.stderr)
+        return 2
+
+
+def _executar_gabarito(args: argparse.Namespace) -> int:
+    from avaliacao import campo_apagado, estratificacao, sintetico
+    from avaliacao.gabarito import (
+        ManifestoInvalido,
+        Particao,
+        escrever_manifesto,
+        ler_manifesto,
+        verificar_arquivos,
+        verificar_conteudo,
+    )
+    from avaliacao.importador import csv_de_origem, importar_csv, mesclar_com_anterior
+    from avaliacao.particao import atribuir_particoes
 
     if args.comando == "sintetico":
         itens = sintetico.gerar(args.saida, args.quantidade, args.semente)
@@ -200,10 +230,63 @@ def main_gabarito(argv: list[str] | None = None) -> int:
                     continue
                 vistos[item.arquivo] = caminho_csv.name
                 itens.append(item)
+        lidos = {c.name for c in arquivos_csv}
+        removidos: list[str] = []
+        sem_linha: list[str] = []
+        mudaram: list[tuple[str, Particao | None]] = []
+        if args.saida.exists():
+            # Re-import: every previous item and its partition survive (invariant 12), unless
+            # --remover-ausentes asks to drop the rows gone from the CSVs read.
+            try:
+                anteriores = ler_manifesto(args.saida)
+            except ManifestoInvalido as erro:
+                print(f"erro: manifesto em --saida ilegível; nada gravado: {erro}", file=sys.stderr)
+                return 2
+            # A row that failed to import is not a removed row: with problems, drop nothing.
+            itens, problemas_mescla, removidos, sem_linha, mudaram = mesclar_com_anterior(
+                itens,
+                anteriores,
+                lidos,
+                houve_problemas=bool(problemas),
+                remover_ausentes=args.remover_ausentes,
+            )
+            problemas += problemas_mescla
         escrever_manifesto(args.saida, itens)
-        print(f"{len(itens)} itens importados; {len(problemas)} problemas")
+        origens = [csv_de_origem(i) for i in itens]
+        # Items kept with no row name a CSV read now, but were not imported now.
+        importados = sum(1 for o in origens if o in lidos) - len(sem_linha)
+        de_outros_csvs = sum(1 for o in origens if o is not None and o not in lidos)
+        outra_origem = sum(1 for o in origens if o is None)
+        print(f"{importados} itens importados; {len(problemas)} problemas")
         for problema in problemas:
             print(f"  {problema}")
+        for arquivo, particao_anterior in mudaram:
+            mantida = "; partição mantida" if particao_anterior else ""
+            print(f"imagem mudou: {arquivo}{mantida}")
+        if de_outros_csvs:
+            print(f"{de_outros_csvs} itens de CSVs não lidos agora mantidos como estavam")
+        if outra_origem:
+            print(f"{outra_origem} itens de outra origem mantidos (revisão conferida, por exemplo)")
+        if sem_linha and args.remover_ausentes:
+            print(
+                f"remoções não aplicadas por causa dos problemas: {len(sem_linha)} itens sem "
+                "linha nos CSVs lidos ficaram como estavam; corrija e importe de novo"
+            )
+        elif sem_linha:
+            # A CSV is known only by its file name: the list can hold other deliveries' items.
+            dica = (
+                "corrija os problemas antes de usar --remover-ausentes"
+                if problemas
+                else "a lista inclui os de outras entregas com CSV de mesmo nome, e "
+                "--remover-ausentes tira todos"
+            )
+            print(f"{len(sem_linha)} itens sem linha nos CSVs lidos mantidos; {dica}:")
+            for arquivo in sem_linha:
+                print(f"  {arquivo}")
+        if removidos:
+            print(f"{len(removidos)} itens dos CSVs lidos saíram do manifesto (linha removida):")
+            for arquivo in removidos:
+                print(f"  {arquivo}")
         return 1 if problemas else 0
     elif args.comando == "particionar":
         itens = atribuir_particoes(ler_manifesto(args.manifesto), args.fracao)
@@ -211,7 +294,8 @@ def main_gabarito(argv: list[str] | None = None) -> int:
         holdout = sum(1 for i in itens if i.particao == "holdout")
         print(f"{len(itens)} itens · holdout {holdout} · ajuste {len(itens) - holdout}")
     elif args.comando == "validar":
-        problemas = verificar_arquivos(args.manifesto.parent, ler_manifesto(args.manifesto))
+        itens = ler_manifesto(args.manifesto)
+        problemas = verificar_arquivos(args.manifesto.parent, itens) + verificar_conteudo(itens)
         for problema in problemas:
             print(problema)
         print("ok" if not problemas else f"{len(problemas)} problemas")
