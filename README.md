@@ -142,6 +142,10 @@ POST /v1/extracoes[/assincronas]
 - Audit artefacts go to S3-compatible storage with a TTL enforced by a cleanup job; logs
   and errors mask personal data.
 
+![Production architecture: the client calls POST /v1/extracoes/assincronas with an X-API-Key and gets 202 with a Location, then polls GET /v1/extracoes/{id}; the API enqueues in PostgreSQL, a worker runs preprocessing, the vision reader (OpenAI) and the text reader (PaddleOCR) in parallel, anchoring and re-read, and the rule engine and decision, stores the result and writes the audit package (TTL 8 h) and review cases (TTL 30 d) to S3](docs/assets/architecture.png)
+
+![When a document is approved: all critical fields AUSENTE gives 422 LADO_SEM_DADOS, any ILEGIVEL gives 422 CAMPO_CRITICO_ILEGIVEL, any AUSENTE with others read gives REVISAO (or 422 if configured); then each critical field needs a LEGIVEL read, a normalised value, anchoring in the OCR text (two agreeing reads for handwriting), VALIDO from the rule engine and an implemented rule, or the document goes to REVISAO](docs/assets/decision.png)
+
 ```
 app/
   api/            FastAPI routes, contract models, error mapping
