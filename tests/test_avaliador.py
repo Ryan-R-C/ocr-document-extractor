@@ -96,6 +96,44 @@ def test_avaliador_ponta_a_ponta(gabarito: Path, tmp_path: Path) -> None:
     assert ca["variantes"] == ca["campos_apagados"] == execucao["variantes"]
     assert set(ca["desfechos"]) == {"REVISAO", "RECUSADO"}
     assert ca["alucinacoes"] == 0
+    # Measured, not just zero: every erased field reached the VLM read.
+    assert ca["lidas"] == ca["campos_apagados"]
+    assert ca["motivos_nao_lidas"] == {}
+    assert ca["taxa_alucinacao"] == 0.0
+    texto = (pasta / "relatorio.md").read_text(encoding="utf-8")
+    assert f"lidas {ca['lidas']} de {ca['campos_apagados']}" in texto
+    assert "não medido" not in texto
+
+
+def test_campo_apagado_sem_leitura_nao_e_medido(gabarito: Path, tmp_path: Path) -> None:
+    """Variants the fakes have no recording for are refused with NENHUM_DOCUMENTO before the
+    erased field is read: the test did not measure anything, and the report says so."""
+    # A copy, so the shared ground truth keeps its recordings.
+    gabarito = Path(shutil.copytree(gabarito, tmp_path / "copia"))
+    originais = {i.sha256 for i in ler_manifesto(gabarito / "manifesto.jsonl")}
+    for arquivo in (gabarito / "gravacoes").glob("*.json"):
+        if arquivo.stem not in originais:
+            arquivo.unlink()
+    config = _config(gabarito, tmp_path / "saida")
+    config.campo_apagado.metodos = ["borrar"]
+
+    relatorio, pasta = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+
+    ca = relatorio["metricas"]["campo_apagado"]
+    n = ca["campos_apagados"]
+    assert n == ca["variantes"] == relatorio["execucao"]["variantes"] > 0
+    assert ca["lidas"] == 0
+    assert ca["alucinacoes"] == 0
+    assert ca["taxa_alucinacao"] is None  # not 0.0: nothing was read
+    assert ca["motivos_nao_lidas"] == {"NENHUM_DOCUMENTO": n}
+    texto = (pasta / "relatorio.md").read_text(encoding="utf-8")
+    linha = next(x for x in texto.splitlines() if x.startswith("- Alucinações no campo apagado"))
+    assert "não medido" in linha and f"lidas 0 de {n}" in linha
+    assert f"NENHUM_DOCUMENTO: {n}" in linha
+    assert "0.00%" not in linha
+    # The measurement-mode table, the figure the Phase 1 baseline reads, says so too.
+    assert "| Alucinações no campo apagado | não medido |" in texto
+    assert "| Alucinações no campo apagado | 0 |" not in texto
 
 
 def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path: Path) -> None:
@@ -128,12 +166,35 @@ def test_avaliador_detecta_alucinacao_no_campo_apagado(gabarito: Path, tmp_path:
         assert da_variante.leitura_texto is not None
         assert len(da_variante.leitura_texto.palavras) < len(gravacao.leitura_texto.palavras)
         gravacoes.salvar(gabarito / "gravacoes", variante.sha256, da_variante)
+    # Two other variants lose their recording: refused with NENHUM_DOCUMENTO before the
+    # read, they stay out of the rate's denominator.
+    todas = asyncio.run(
+        campo_apagado.gerar_variantes(
+            [i for i in ler_manifesto(gabarito / "manifesto.jsonl") if i.particao == "ajuste"],
+            gabarito,
+            tmp_path / "todas",
+            ["borrar"],
+        )
+    )
+    sem_leitura = [v for v in todas.itens if v.variante_de not in {i.arquivo for i in itens}]
+    k = 2
+    assert len(sem_leitura) >= k
+    for variante in sem_leitura[:k]:
+        gravacoes.caminho(gabarito / "gravacoes", variante.sha256).unlink()
 
     config.campo_apagado.metodos = ["borrar"]
-    relatorio, _ = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+    relatorio, pasta = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
     ca = relatorio["metricas"]["campo_apagado"]
-    # Only the variants recorded above hallucinate.
-    assert ca["alucinacoes"] == len(previa.itens)
+    # Only the variants recorded above hallucinate; the rate is over the fields read.
+    assert ca["alucinacoes"] == len(previa.itens) > 0
+    assert ca["lidas"] == ca["campos_apagados"] - k
+    assert ca["motivos_nao_lidas"] == {"NENHUM_DOCUMENTO": k}
+    assert ca["taxa_alucinacao"] == pytest.approx(ca["alucinacoes"] / ca["lidas"])
+    assert ca["taxa_alucinacao"] != pytest.approx(ca["alucinacoes"] / ca["campos_apagados"])
+    texto = (pasta / "relatorio.md").read_text(encoding="utf-8")
+    linha = next(x for x in texto.splitlines() if x.startswith("- Alucinações no campo apagado"))
+    assert f"lidas {ca['lidas']} de {ca['campos_apagados']}" in linha
+    assert f"não lidas: NENHUM_DOCUMENTO: {k}" in linha
     # O OCR não ancora o campo apagado: a alucinação do VLM nunca chega a APROVADO.
     assert ca["alucinacoes_em_aprovados"] == 0
 
@@ -202,7 +263,9 @@ def test_avaliador_le_o_campo_apagado_das_variantes_do_sintetico(
     assert [c.id for c in apagados if c.status_vlm != c.esperado_status] == []
     ca = relatorio["metricas"]["campo_apagado"]
     assert ca["campos_apagados"] == len(apagados)
+    assert ca["lidas"] == len(apagados) and ca["motivos_nao_lidas"] == {}
     assert ca["alucinacoes"] == 0 and ca["medicao_alucinacoes"] == 0
+    assert ca["taxa_alucinacao"] == 0.0
 
     # The originals are measured exactly as in a run without the erased-field test.
     sem = _config(gabarito, tmp_path / "sem")

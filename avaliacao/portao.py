@@ -212,6 +212,31 @@ def _aviso_sem_variantes(r: Rodada) -> str:
     return aviso
 
 
+def _aviso_campo_apagado_sem_leitura(r: Rodada) -> str | None:
+    """Erased fields the VLM never read: refused before the read, they measure nothing.
+
+    A relatorio.json from before the count has no `lidas`: unknown, so no warning. With no
+    variants, `_aviso_sem_variantes` already warns.
+    """
+    ca = r.metricas.get("campo_apagado", {})
+    lidas, total = ca.get("lidas"), int(ca.get("campos_apagados") or 0)
+    if not isinstance(lidas, int) or not total or lidas >= total:
+        return None
+    motivos = _contagem(ca.get("motivos_nao_lidas") or {})
+    if lidas == 0:
+        return (
+            f"No teste do campo apagado de {r.rotulo}, nenhuma variante chegou à leitura: "
+            f"0 de {total} lidas (não lidas: {motivos}). A alucinação no campo apagado não foi "
+            "medida; o 0 de alucinações no campo apagado não quer dizer que não houve "
+            "alucinação."
+        )
+    return (
+        f"No teste do campo apagado de {r.rotulo}, só {lidas} de {total} variantes chegaram à "
+        f"leitura (não lidas: {motivos}). A taxa de alucinação no campo apagado conta só as "
+        f"{lidas} lidas."
+    )
+
+
 def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
     """Warns about what left documents or tests out of the run's metrics.
 
@@ -232,6 +257,9 @@ def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
             )
         if r.execucao.get("variantes") == 0:
             doc.avisar(_aviso_sem_variantes(r))
+        aviso_leitura = _aviso_campo_apagado_sem_leitura(r)
+        if aviso_leitura is not None:
+            doc.avisar(aviso_leitura)
         erros_docs = int(r.metricas.get("geral", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0)
         erros_var = int(
             r.metricas.get("campo_apagado", {}).get("desfechos", {}).get("ERRO_PROVIDER") or 0
