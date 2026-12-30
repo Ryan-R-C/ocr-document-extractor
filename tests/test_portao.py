@@ -332,13 +332,28 @@ def test_aviso_de_erro_de_provider_sem_mudar_o_veredito(
     referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
     holdout = copy.deepcopy(rodadas["holdout"])
     holdout["metricas"][bloco]["desfechos"]["ERRO_PROVIDER"] = 2
+    if bloco == "campo_apagado":
+        # A variant that hit a provider error never reached the read: the data stay
+        # consistent, and the read-count warning comes on top of the provider one.
+        holdout = _sem_leitura(
+            holdout,
+            holdout["metricas"]["campo_apagado"]["campos_apagados"] - 2,
+            {"PROVIDER_INDISPONIVEL": 2},
+        )
 
     texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
 
     assert _linha_veredito(texto) == _linha_veredito(referencia)
     assert "Inválido" not in _linha_veredito(texto)
-    assert len(avisos) == 1
-    assert "erro de provider" in avisos[0] and esperado in avisos[0] and "holdout" in avisos[0]
+    provider = [a for a in avisos if "erro de provider" in a]
+    assert len(provider) == 1
+    assert esperado in provider[0] and "holdout" in provider[0]
+    if bloco == "campo_apagado":
+        assert len(avisos) == 2
+        [leitura] = [a for a in avisos if a not in provider]
+        assert "variantes chegaram à leitura" in leitura and "PROVIDER_INDISPONIVEL: 2" in leitura
+    else:
+        assert len(avisos) == 1
     assert texto.count("> **Aviso:**") == len(avisos)
 
 
