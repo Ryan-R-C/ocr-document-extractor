@@ -225,14 +225,15 @@ def _aviso_campo_apagado_sem_leitura(r: Rodada) -> str | None:
     motivos = _contagem(ca.get("motivos_nao_lidas") or {})
     if lidas == 0:
         return (
-            f"No teste do campo apagado de {r.rotulo}, nenhuma variante chegou à leitura do "
-            f"campo apagado: 0 de {total} lidas (não lidas: {motivos}). A alucinação no campo "
-            "apagado não foi medida; o 0 do relatório não quer dizer que não houve alucinação."
+            f"No teste do campo apagado de {r.rotulo}, nenhuma variante chegou à leitura: "
+            f"0 de {total} lidas (não lidas: {motivos}). A alucinação no campo apagado não foi "
+            "medida; o 0 de alucinações no campo apagado não quer dizer que não houve "
+            "alucinação."
         )
     return (
         f"No teste do campo apagado de {r.rotulo}, só {lidas} de {total} variantes chegaram à "
-        f"leitura do campo apagado (não lidas: {motivos}). A taxa de alucinação no campo "
-        f"apagado conta só as {lidas} lidas."
+        f"leitura (não lidas: {motivos}). A taxa de alucinação no campo apagado conta só as "
+        f"{lidas} lidas."
     )
 
 

@@ -603,9 +603,12 @@ def calcular(
         1 for c in todos_campos if c.alucinacao and c.critico and c.doc_aprovado
     )
 
-    # Only an erased field the VLM read measures hallucination. A variant refused before the
-    # read (quality, NENHUM_DOCUMENTO, TIPO_DIVERGENTE, provider error) measures nothing; one
-    # refused after it (CAMPO_CRITICO_ILEGIVEL, LADO_SEM_DADOS) does.
+    # Only an erased field whose read the pipeline used measures hallucination. A variant
+    # refused before the pipeline uses the read (quality, NENHUM_DOCUMENTO, TIPO_DIVERGENTE,
+    # a provider error; with one stage, the VLM may already have transcribed) measures
+    # nothing; one refused after it (CAMPO_CRITICO_ILEGIVEL, LADO_SEM_DADOS) does.
+    # `motivos_nao_lidas` counts failure reasons, one per reason of each unread variant (as
+    # `taxa_422_por_motivo` does), so its sum can exceed the unread count.
     lidas = [c for c in apagados if c.status_vlm is not None]
     motivos_por_arquivo = {d.arquivo: d.motivos for d in docs_var}
     campo_apagado = {

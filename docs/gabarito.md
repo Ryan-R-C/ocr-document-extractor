@@ -219,13 +219,14 @@ reader returns: the erased field `ILEGIVEL` or `AUSENTE`, the OCR without the wo
 the erased box, everything else as in the original. So `make avaliar` exercises the test
 instead of refusing every variant with `NENHUM_DOCUMENTO`.
 
-**Read, not just zero.** Only an erased field the VLM actually read measures hallucination.
-A variant refused before the read (quality rejection, `NENHUM_DOCUMENTO`,
-`TIPO_DIVERGENTE`, provider error) measures nothing; one refused after it
-(`CAMPO_CRITICO_ILEGIVEL`, `LADO_SEM_DADOS`) is a valid measurement. The
-`metricas.campo_apagado` block of `relatorio.json` has `lidas` (erased fields read by the
-VLM), `motivos_nao_lidas` (422 reason → count for the others, `nao_lida` when no reason was
-recorded) and `taxa_alucinacao` = `alucinacoes / lidas`, `null` when nothing was read. The
+**Read, not just zero.** Only an erased field whose read the pipeline used measures
+hallucination. A variant refused before the pipeline uses the read (quality rejection,
+`NENHUM_DOCUMENTO`, `TIPO_DIVERGENTE`, provider error; with one stage the VLM may already
+have transcribed) measures nothing; one refused after it (`CAMPO_CRITICO_ILEGIVEL`,
+`LADO_SEM_DADOS`) is a valid measurement. The `metricas.campo_apagado` block of
+`relatorio.json` has `lidas` (erased fields read by the VLM), `motivos_nao_lidas` (failure
+reason → count for the others, `nao_lida` when no reason was recorded; counted per reason,
+so the sum can exceed the unread count) and `taxa_alucinacao` = `alucinacoes / lidas`, `null` when nothing was read. The
 report line shows "lidas L de N" and, with `L = 0`, "não medido" instead of a 0% rate.
 
 ## Casos em revisão viram gabarito
