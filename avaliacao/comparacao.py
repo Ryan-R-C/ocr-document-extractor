@@ -31,10 +31,7 @@ LINHAS: list[tuple[str, Any]] = [
         "Alucinações em críticos (medição)",
         lambda r: str(r["metricas"]["geral"]["medicao"]["alucinacoes_criticos"]),
     ),
-    (
-        "Alucinações no campo apagado",
-        lambda r: str(r["metricas"]["campo_apagado"]["alucinacoes"]),
-    ),
+    ("Alucinações no campo apagado", lambda r: _campo_apagado(r["metricas"]["campo_apagado"])),
     ("Taxa de 422", lambda r: _pct(r["metricas"]["geral"]["taxa_422"])),
     ("Custo médio", lambda r: _brl(r["metricas"]["geral"]["custo_brl"]["media"])),
     ("Custo p95", lambda r: _brl(r["metricas"]["geral"]["custo_brl"]["p95"])),
@@ -62,6 +59,15 @@ LINHAS: list[tuple[str, Any]] = [
 def _celula(texto: str) -> str:
     """A `|` inside a cell would add a column to the Markdown table."""
     return texto.replace("|", "\\|")
+
+
+def _campo_apagado(ca: dict[str, Any]) -> str:
+    """With no erased field read, 0 hallucinations means "not measured". A report from
+    before the count has no `lidas` and keeps the bare number."""
+    if "lidas" not in ca:
+        return str(ca["alucinacoes"])
+    lidas = f"lidas {ca['lidas']} de {ca['campos_apagados']}"
+    return f"não medido ({lidas})" if ca["lidas"] == 0 else f"{ca['alucinacoes']} ({lidas})"
 
 
 def _lat(relatorio: dict[str, Any], etapa: str, p: str) -> float | None:

@@ -67,6 +67,24 @@ def test_metrica_ausente_vira_traco() -> None:
     assert _linha(tabela, "Tokens de entrada (média por chamada)") == ["—", "extracao 12.345"]
 
 
+def test_campo_apagado_mostra_quantos_foram_lidos() -> None:
+    medido = _relatorio("medido")
+    medido["metricas"]["campo_apagado"] = {"alucinacoes": 1, "campos_apagados": 5, "lidas": 4}
+    sem_leitura = _relatorio("sem_leitura")
+    sem_leitura["metricas"]["campo_apagado"] = {
+        "alucinacoes": 0,
+        "campos_apagados": 5,
+        "lidas": 0,
+    }
+    # An older report, without the count, keeps the bare number.
+    tabela = comparar([medido, sem_leitura, _relatorio("antigo")])
+    assert _linha(tabela, "Alucinações no campo apagado") == [
+        "1 (lidas 4 de 5)",
+        "não medido (lidas 0 de 5)",
+        "0",
+    ]
+
+
 def test_particoes_diferentes_avisam() -> None:
     tabela = comparar([_relatorio("a", "ajuste"), _relatorio("b", "holdout")])
     assert "partições diferentes" in tabela

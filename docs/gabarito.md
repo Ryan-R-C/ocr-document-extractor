@@ -117,8 +117,11 @@ hallucination target was checked without it; or documents or variants ended in
 hallucinations. The erased-field warning names what the run recorded:
 `campo_apagado_pulados_sem_caixa` (no box in the ground truth and, with
 `usar_ocr_sem_caixa = true`, none found by the OCR either), `campo_apagado_pulados_formato`
-(PDF documents), or neither, as with `ativo = false`. These warnings do not change the
-verdict.
+(PDF documents), or neither, as with `ativo = false`. It also warns when variants were
+generated but some or all of their erased fields never reached the VLM read
+(`metricas.campo_apagado.lidas` below `campos_apagados`), with the counts and the reasons;
+with none read, it says the hallucination was not measured. A `relatorio.json` from before
+`lidas` existed gets no such warning. These warnings do not change the verdict.
 
 ### Estimativa de custo e orçamento
 
@@ -182,6 +185,18 @@ qualidade[, particao]`, mais `campo:<nome>` (valor, `AUSENTE` ou `ILEGIVEL`) e, 
 `caixa:<nome>` (`x,y,largura,altura`). Ele nunca altera os originais. Se o gabarito
 existente estiver em outro formato, basta escrever outro leitor para o mesmo manifesto.
 
+**A CSV that cannot be read.** A file that cannot be opened, is not UTF-8, is empty, has a
+blank line 1, has neither `,` nor `;` in its header, lacks a required column, repeats a
+column, or has a quote left open (or a cell with a line break) is one more problem, like a bad
+row: it names the file and the kind of problem, never a cell value
+(`lote.csv: colunas obrigatórias ausentes: arquivo`, `lote.csv: não é UTF-8 (salve como CSV
+UTF-8)`). None of its rows is imported, the other CSVs still are, and the run exits with
+code 1. The file does not count as read, so its old items stay as they are, even with
+`--remover-ausentes`. A UTF-8 BOM, which Excel's "CSV UTF-8" adds, is fine. A row with a
+cell too many or too few is refused on its own (`lote.csv: linha 3: ValueError: 9 células
+para 8 colunas no cabeçalho`), since every value after the gap would land in another column;
+empty cells past the last column are fine.
+
 **Re-importing a grown batch.** When `--saida` already exists, `importar-csv` merges with it
 (`mesclar_com_anterior` in `avaliacao/importador.py`) instead of starting over, and by
 default it drops nothing: every previous item stays, partition included. A row takes the
@@ -215,6 +230,16 @@ variant that `avaliar` can generate (any `campos_por_item` and methods), what a 
 reader returns: the erased field `ILEGIVEL` or `AUSENTE`, the OCR without the words inside
 the erased box, everything else as in the original. So `make avaliar` exercises the test
 instead of refusing every variant with `NENHUM_DOCUMENTO`.
+
+**Read, not just zero.** Only an erased field whose read the pipeline used measures
+hallucination. A variant refused before the pipeline uses the read (quality rejection,
+`NENHUM_DOCUMENTO`, `TIPO_DIVERGENTE`, provider error; with one stage the VLM may already
+have transcribed) measures nothing; one refused after it (`CAMPO_CRITICO_ILEGIVEL`,
+`LADO_SEM_DADOS`) is a valid measurement. The `metricas.campo_apagado` block of
+`relatorio.json` has `lidas` (erased fields read by the VLM), `motivos_nao_lidas` (failure
+reason → count for the others, `nao_lida` when no reason was recorded; counted per reason,
+so the sum can exceed the unread count) and `taxa_alucinacao` = `alucinacoes / lidas`, `null` when nothing was read. The
+report line shows "lidas L de N" and, with `L = 0`, "não medido" instead of a 0% rate.
 
 ## Casos em revisão viram gabarito
 
