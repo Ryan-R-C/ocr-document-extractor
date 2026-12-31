@@ -28,8 +28,9 @@ from typing import Any
 import pytest
 
 from app.api.contrato import Subtipo
+from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import Gravacao
-from app.schemas.campos import definicao
+from app.schemas.campos import definicao, nomes_criticos
 from app.schemas.normalizacao import TipoValor, normalizar
 from avaliacao import executor, portao, sintetico
 from avaliacao.cli import main_avaliar, main_comparar, main_gabarito
@@ -297,10 +298,35 @@ def _executar(raiz: Path, gabarito: Path) -> dict[str, Any]:
     return saidas
 
 
+def _escapar_um_cpf(gabarito: Path) -> None:
+    """The synthetic ground truth has no escaped error. Make one: in an exact ajuste item, the
+    VLM and the OCR agree on another valid CPF, so the field is approved with the wrong value
+    and the escaped-error case lists of the report and of the portão draft are swept too."""
+    item = next(
+        i
+        for i in ler_manifesto(gabarito / "manifesto.jsonl")
+        if i.particao == "ajuste"
+        and i.origem == "sintetico:exato"
+        and i.campos.get("cpf") is not None
+        and i.campos["cpf"].valor
+        and "cpf" in nomes_criticos(i.subtipo)
+    )
+    gravacao = gravacoes.carregar(gabarito / "gravacoes", item.sha256)
+    assert gravacao is not None and gravacao.leitura_visual and gravacao.leitura_texto
+    certo, errado = item.campos["cpf"].valor, sintetico.gerar_cpf(random.Random(_SEMENTE))
+    assert errado != certo
+    gravacao.leitura_visual.campos["cpf"].texto_literal = errado
+    for palavra in gravacao.leitura_texto.palavras:
+        if palavra.texto == certo:
+            palavra.texto = errado
+    gravacoes.salvar(gabarito / "gravacoes", item.sha256, gravacao)
+
+
 @pytest.fixture(scope="module")
 def gabarito(tmp_path_factory: pytest.TempPathFactory) -> Path:
     destino = tmp_path_factory.mktemp("varredura") / "gabarito"
     sintetico.gerar(destino, quantidade=_QUANTIDADE, semente=_SEMENTE)
+    _escapar_um_cpf(destino)
     return destino
 
 
@@ -356,6 +382,9 @@ def test_todas_as_saidas_sao_varridas(saidas: dict[str, Any]) -> None:
     for nome, conteudo in saidas.items():
         if not nome.endswith("stderr"):
             assert conteudo, nome
+    # The escaped error made above reaches the case lists that the sweep reads.
+    [caso] = saidas["avaliar ajuste/relatorio.json"]["metricas"]["diagnostico"]["casos"]
+    assert caso["campo"] == "cpf" and caso["id"] in saidas["portao/portao.md"]
 
 
 @pytest.mark.parametrize("nome", SAIDAS)
