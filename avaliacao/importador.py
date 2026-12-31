@@ -171,9 +171,9 @@ def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarit
     problemas: list[str] = []
     cabecalho, registros = _ler_registros(caminho_csv.name, _ler_linhas(caminho_csv))
     for numero, celulas in registros:
+        if not any(c.strip() for c in celulas):
+            continue  # a blank row: Excel often leaves rows of only separators at the end
         linha = dict(zip(cabecalho, celulas, strict=False))  # the counts are checked below
-        if not (linha.get("arquivo") or "").strip():
-            continue  # linha em branco (o Excel costuma deixar algumas no fim)
         try:
             # A cell too many or too few moves every value after it into another column.
             # Empty cells past the last column (a stray ";" at the end) change nothing.
@@ -181,6 +181,9 @@ def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarit
                 raise ValueError(
                     f"{len(celulas)} células para {len(cabecalho)} colunas no cabeçalho"
                 )
+            # A row with values but no image is a ground-truth item, not a blank row.
+            if not linha["arquivo"].strip():
+                raise ValueError("arquivo vazio")
             caminho = dir_imagens / linha["arquivo"]
             if not caminho.is_file():
                 raise ValueError("arquivo não encontrado")

@@ -196,7 +196,9 @@ code 1. The file does not count as read, so its old items stay as they are, even
 quote doubled inside a quoted cell, as Excel saves one: `"A ""B"" C"` reads as `A "B" C`. A
 row with a cell too many or too few is refused on its own (`lote.csv: linha 3: ValueError: 9
 células para 8 colunas no cabeçalho`), since every value after the gap would land in another
-column; empty cells past the last column are fine.
+column; empty cells past the last column are fine. A row of only blank cells, as Excel leaves
+at the end, is skipped, but a row with any value and a blank `arquivo` is refused on its own
+(`lote.csv: linha 5: ValueError: arquivo vazio`) instead of being dropped in silence.
 
 **Re-importing a grown batch.** When `--saida` already exists, `importar-csv` merges with it
 (`mesclar_com_anterior` in `avaliacao/importador.py`) instead of starting over, and by
