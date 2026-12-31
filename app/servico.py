@@ -95,6 +95,13 @@ def extracao_nao_encontrada(id_processamento: str) -> RespostaServico:
     )
 
 
+def _vigente(expira_em: datetime | None, agora: datetime) -> bool:
+    """Not expired yet: the boundary of `Repositorio.buscar_cache` (`expira_em > agora`) and of
+    the cleanup (`expira_em <= agora` is expired). No `expira_em` means no TTL. `utc()` makes
+    the naive datetimes SQLite returns comparable with the aware clock."""
+    return expira_em is None or utc(expira_em) > agora
+
+
 def _status_registro(resultado: ResultadoPipeline) -> str:
     if resultado.resposta is not None:
         return resultado.resposta.status.value
@@ -214,9 +221,15 @@ class ServicoExtracao:
 
     async def consultar(self, id_processamento: str, *, sistema: str | None) -> RespostaServico:
         """Resultado concluído (mesmo corpo e código do síncrono), 202 enquanto não
-        conclui, ou 404. Extração de outro sistema dá o mesmo 404 de id desconhecido."""
+        conclui, ou 404. Extração de outro sistema dá o mesmo 404 de id desconhecido.
+
+        Past `expira_em` the extraction is gone for the caller even before the cleanup job
+        deletes it (decision 88): the same 404 as an unknown id."""
+        agora = datetime.now(UTC)
         processamento = await asyncio.to_thread(self.repositorio.obter, id_processamento)
-        if processamento is not None and processamento.sistema != sistema:
+        if processamento is not None and (
+            processamento.sistema != sistema or not _vigente(processamento.expira_em, agora)
+        ):
             processamento = None
         if processamento is not None and processamento.prefixo_pacote:
             bruto = await asyncio.to_thread(
@@ -229,7 +242,9 @@ class ServicoExtracao:
                 return RespostaServico(id_processamento, guardado["http_status"], corpo)
 
         tarefa = await asyncio.to_thread(self.fila.obter, id_processamento)
-        if tarefa is not None and tarefa.sistema != sistema:
+        if tarefa is not None and (
+            tarefa.sistema != sistema or not _vigente(tarefa.expira_em, agora)
+        ):
             tarefa = None
         if tarefa is not None and tarefa.situacao != CONCLUIDA:
             posicao = None
