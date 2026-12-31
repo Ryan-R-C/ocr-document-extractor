@@ -2,18 +2,37 @@
 
 from __future__ import annotations
 
+import inspect
+import re
+import typing
+from enum import Enum
 from typing import Any
 
 import pytest
 
-from app.api.contrato import Subtipo, TipoDocumento
+from app.api.contrato import TipoDocumento
 from app.config import Settings, interpretar_duracao
+from app.core import pipeline
 from app.prompts import carregar, hash_prompts
-from app.schemas.campos import schema_campos, schema_leitura, schema_releitura
+from app.schemas import campos
+from app.schemas.campos import schema_leitura
 from app.schemas.normalizacao import TipoValor, equivalentes, normalizar
 
 PROIBIDOS_NO_VALOR = {"pattern", "format", "enum", "const", "minLength", "maxLength"}
 RACIOCINIO = ("raciocinio", "reasoning", "justificativa", "explicacao", "pensamento")
+# The only properties allowed to be closed lists. Any other property is a value field: a new
+# `enum` anywhere else fails until someone checks it against invariant 6.
+LISTAS_FECHADAS = {
+    "status",
+    "subtipo",
+    "tipo_documento_detectado",
+    "uf",
+    "lado",
+    "qualidade_captura",
+    "rotacao",
+}
+# `subtipo` of one `anyOf` variant: a one-value discriminator, checked across the variants.
+DISCRIMINADOR = re.compile(r"/anyOf/\d+/properties/subtipo$")
 
 
 def _percorrer(no: Any, caminho: str = ""):
@@ -26,15 +45,42 @@ def _percorrer(no: Any, caminho: str = ""):
             yield from _percorrer(valor, f"{caminho}/{i}")
 
 
-def _schemas() -> list[dict[str, Any]]:
-    return (
-        [schema_leitura(t) for t in TipoDocumento]
-        + [schema_releitura()]
-        + [schema_campos(s) for s in Subtipo]
-    )
+def _construtores() -> list[tuple[str, Any]]:
+    """Every `schema_*` function defined in `app.schemas.campos`, the module that builds what
+    the pipeline sends to the VLM. A new schema there joins the sweep without editing this."""
+    return [
+        (nome, funcao)
+        for nome, funcao in inspect.getmembers(campos, inspect.isfunction)
+        if nome.startswith("schema_") and funcao.__module__ == campos.__name__
+    ]
 
 
-@pytest.mark.parametrize("schema", _schemas())
+def _schemas() -> dict[str, dict[str, Any]]:
+    """Each builder called with every value of its parameter (an enum), or with none."""
+    saida: dict[str, dict[str, Any]] = {}
+    for nome, funcao in _construtores():
+        parametros = list(inspect.signature(funcao).parameters)
+        if not parametros:
+            saida[nome] = funcao()
+            continue
+        tipo = typing.get_type_hints(funcao).get(parametros[0])
+        if len(parametros) > 1 or not (isinstance(tipo, type) and issubclass(tipo, Enum)):
+            raise TypeError(f"{nome}: teach _schemas() how to enumerate its parameters")
+        saida.update({f"{nome}[{valor.value}]": funcao(valor) for valor in tipo})
+    return saida
+
+
+SCHEMAS = _schemas()
+
+
+def test_varredura_cobre_os_schemas_do_pipeline() -> None:
+    """Every `schema_*` the pipeline uses to build a VLM request is a builder of the sweep."""
+    usados = {n for n in vars(pipeline) if n.startswith("schema_")}
+    assert usados, "the pipeline no longer imports schema builders by name: update the sweep"
+    assert usados <= {nome for nome, _ in _construtores()}
+
+
+@pytest.mark.parametrize("schema", SCHEMAS.values(), ids=SCHEMAS.keys())
 def test_objetos_estritos(schema) -> None:
     for caminho, no in _percorrer(schema):
         if no.get("type") == "object":
@@ -42,24 +88,28 @@ def test_objetos_estritos(schema) -> None:
             assert set(no.get("required", [])) == set(no.get("properties", {})), caminho
 
 
-@pytest.mark.parametrize("schema", _schemas())
+@pytest.mark.parametrize("schema", SCHEMAS.values(), ids=SCHEMAS.keys())
 def test_sem_restricao_nos_valores(schema) -> None:
     for caminho, no in _percorrer(schema):
-        props = no.get("properties", {})
-        for nome in ("texto_literal", "rotulo_visto"):
-            if nome in props:
-                assert not PROIBIDOS_NO_VALOR & set(props[nome]), f"{caminho}/{nome}"
+        for nome, propriedade in no.get("properties", {}).items():
+            if nome not in LISTAS_FECHADAS:
+                assert not PROIBIDOS_NO_VALOR & set(propriedade), f"{caminho}/{nome}"
 
 
-@pytest.mark.parametrize("schema", _schemas())
+@pytest.mark.parametrize("schema", SCHEMAS.values(), ids=SCHEMAS.keys())
 def test_listas_fechadas_tem_saida(schema) -> None:
     for caminho, no in _percorrer(schema):
+        if "anyOf" in no:
+            # A closed list split into variants: the one-value discriminators are its options.
+            opcoes = [v.get("properties", {}).get("subtipo", {}).get("enum") for v in no["anyOf"]]
+            assert all(o is not None and len(o) == 1 for o in opcoes), f"{caminho}: {opcoes}"
+            assert ["NAO_IDENTIFICADO"] in opcoes, caminho
         if "enum" not in no:
             continue
         if caminho.endswith("/status"):
             assert {"ILEGIVEL", "AUSENTE"} <= set(no["enum"]), caminho
-        elif caminho.endswith("/subtipo"):
-            continue  # discriminador de cada variante; NAO_IDENTIFICADO é uma variante própria
+        elif DISCRIMINADOR.search(caminho):
+            continue  # one option of the anyOf above, checked there
         else:
             assert "NAO_IDENTIFICADO" in no["enum"], caminho
 
@@ -70,7 +120,7 @@ def test_leitura_tem_variante_nao_identificado(tipo) -> None:
     assert ["NAO_IDENTIFICADO"] in [v["properties"]["subtipo"]["enum"] for v in variantes]
 
 
-@pytest.mark.parametrize("schema", _schemas())
+@pytest.mark.parametrize("schema", SCHEMAS.values(), ids=SCHEMAS.keys())
 def test_sem_campo_de_raciocinio(schema) -> None:
     for caminho, no in _percorrer(schema):
         for nome in no.get("properties", {}):
@@ -78,8 +128,6 @@ def test_sem_campo_de_raciocinio(schema) -> None:
 
 
 def test_prompts_sem_dados_realistas() -> None:
-    import re
-
     for nome in ("leitura_visual", "releitura"):
         texto = carregar(nome)
         assert not re.search(r"\d{3}\.?\d{3}\.?\d{3}-?\d{2}", texto)
