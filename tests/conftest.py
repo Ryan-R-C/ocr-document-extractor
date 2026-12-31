@@ -28,6 +28,7 @@ from app.providers.fake import gravacoes
 from app.providers.fake.gravacoes import Gravacao
 from app.servico import ServicoExtracao
 from avaliacao.sintetico import gerar_cpf
+from tests.isolamento import isolamento  # noqa: F401  (autouse guard, invariant 11)
 
 NOME_SINTETICO = "ZILAVO PERENU QUIDABE"
 # Chave de API sintética do sistema de teste: os clientes da API já a enviam, então a
