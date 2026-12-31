@@ -59,7 +59,13 @@ uv run avaliar --config <rodada.toml> --particao ajuste --estimar [--base <relat
                [--taxa-releitura 0.6] [--orcamento-brl 50] [--gabarito <manifesto.jsonl>]
 uv run portao --ajuste <ajuste>/relatorio.json [--holdout <holdout>/relatorio.json]
               [--baseline <fase1>/relatorio.json ...] --saida <rascunho.md>
+uv run comparar <a>/relatorio.json <b>/relatorio.json [--saida <comparacao.md>]
 ```
+
+`comparar` shows the full pipeline's escaped error (with its 95% upper limit and status) and
+hallucinations in approved critical fields in rows marked "(esteira)", apart from the
+"(medição)" rows, plus the approval, review, anchoring and re-read rates; a key an older
+`relatorio.json` lacks shows as "—".
 
 **An invalid manifest line.** Every command that reads the manifest (`particionar`,
 `validar`, `estratificar`, `apagar-campos`, `importar-csv` over an existing `--saida`,
