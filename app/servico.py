@@ -202,7 +202,12 @@ class ServicoExtracao:
         except Exception:
             # No task row: the cleanup job would never find the queued image.
             await asyncio.to_thread(
-                self._apagar_orfao, f"{retencao.PREFIXO_FILA}/{id_proc}", id_proc
+                partial(
+                    self._apagar_orfao,
+                    f"{retencao.PREFIXO_FILA}/{id_proc}",
+                    id_proc,
+                    registrado=partial(self._tarefa_registrada, id_proc),
+                )
             )
             raise
         posicao = await asyncio.to_thread(self.fila.posicao, tarefa)
@@ -601,3 +606,7 @@ class ServicoExtracao:
 
     def _caso_registrado(self, id_caso: str) -> bool:
         return self.repositorio.obter_caso(id_caso) is not None
+
+    def _tarefa_registrada(self, id_proc: str) -> bool:
+        # The error came after the commit: the worker will read the image of this task.
+        return self.fila.obter(id_proc) is not None

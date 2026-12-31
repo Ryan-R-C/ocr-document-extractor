@@ -174,6 +174,26 @@ def test_fila_que_falha_levanta_o_erro_original(servico, objetos, monkeypatch) -
     assert objetos.listar(f"{retencao.PREFIXO_FILA}/") == []
 
 
+def test_fila_gravada_apesar_do_erro_mantem_a_imagem(
+    cliente, servico, objetos, monkeypatch
+) -> None:
+    """The error came after the commit: the task row exists and the worker will read its
+    image, so the image stays (the cleanup job deletes both at the TTL)."""
+    enfileirar = servico.fila.enfileirar
+
+    def grava_e_falha(tarefa) -> None:
+        enfileirar(tarefa)
+        raise ErroSimulado("conexão caiu depois do commit")
+
+    monkeypatch.setattr(servico.fila, "enfileirar", grava_e_falha)
+    resposta = _post(cliente, imagem_png(507), "/v1/extracoes/assincronas")
+    assert resposta.status_code == 500
+    [chave] = objetos.listar(f"{retencao.PREFIXO_FILA}/")
+    id_proc = chave.split("/")[1]
+    tarefa = servico.fila.obter(id_proc)
+    assert tarefa is not None and tarefa.chave_imagem == chave
+
+
 def _apagar_falha(monkeypatch, objetos, cpf: str) -> None:
     def falha(prefixo: str) -> int:
         raise ErroSimulado(f"não apagou {cpf}")  # the message must never reach the log
