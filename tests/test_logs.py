@@ -146,9 +146,10 @@ HASH_COM_DIGITOS = "ab12345678901cd123456789ef12345678901234" + "f" * 24
         f"sha {HASH_COM_DIGITOS}",
         f"sha256={HASH_COM_DIGITOS}",
         f"pacote/{HASH_COM_DIGITOS}/arquivo",
-        # versao_pipeline: 8-character hashes after "prompt:" and after "regras:1.0-".
+        # versao_pipeline: 8-character hashes after "prompt:", "regras:1.0-" and "config:".
         "0.1.0+openai:gpt-6.1-terra+prompt:1234abcd+schemas:0.6+regras:1.0-1234abcd",
         "0.1.0+openai:gpt-6.1-terra+prompt:1234567a+schemas:0.6+regras:1.0-12ab34cd",
+        "0.1.0+fake:gpt-6.1-terra+prompt:1234abcd+regras:1.0-1234abcd+config:12345678",
         "modelo gpt-4o-2024-08-06",
     ],
 )
@@ -165,18 +166,22 @@ def test_preserva_versao_pipeline(settings) -> None:
 
 
 def test_preserva_versao_pipeline_com_hashes_so_de_digitos(settings, monkeypatch) -> None:
-    """About 1 in 43 eight-character hex hashes is all digits; the prompt hash and the rule
-    hash stay readable then too (a prompt edit must not turn this file red)."""
+    """About 1 in 43 eight-character hex hashes is all digits; the prompt, rule and
+    configuration hashes stay readable then too (a prompt or setting edit must not turn this
+    file red)."""
     from app.core import versao as mod_versao
 
     monkeypatch.setattr(mod_versao, "hash_prompts", lambda: "12345678")
     monkeypatch.setattr(mod_versao, "VERSAO_REGRAS", "1.0-90123456")
+    monkeypatch.setattr(mod_versao, "hash_configuracao", lambda _settings: "34567890")
     versao = mod_versao.versao_pipeline(settings)
-    assert "+prompt:12345678+" in versao and versao.endswith("+regras:1.0-90123456")
+    assert "+prompt:12345678+" in versao and "+regras:1.0-90123456+" in versao
+    assert versao.endswith("+config:34567890")
     assert mascarar_texto(versao) == versao
     # Only right after those labels: the same digits elsewhere are still masked.
     assert mascarar_texto("prompt 12345678") == "prompt ***"
     assert mascarar_texto("x:12345678") == "x:***"
+    assert mascarar_texto("config 34567890") == "config ***"
 
 
 def test_protecao_de_hash_nao_abre_brecha_na_versao_nem_depois_do_prompt() -> None:
@@ -187,6 +192,8 @@ def test_protecao_de_hash_nao_abre_brecha_na_versao_nem_depois_do_prompt() -> No
     assert "1990" not in mascarar_texto("+regras:12.03.1990-abcdef12")
     assert "12031990" not in mascarar_texto("x+prompt:12031990")
     assert "12345678" not in mascarar_texto("x+prompt:12345678-9")
+    assert "12031990" not in mascarar_texto("x+config:120319901")
+    assert "12031990" not in mascarar_texto("x+config:12031990-1")
 
 
 def test_rota_recusada_com_cpf_colado_e_mascarada(settings, servico) -> None:

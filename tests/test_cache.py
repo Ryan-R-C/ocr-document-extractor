@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.api.contrato import StatusValidacao
 from app.armazenamento.limpeza import executar_limpeza
 from app.armazenamento.modelos import ChamadaProvider
 from app.montagem import criar_esteira
 from app.providers.fake import FakeLeitorTexto, FakeLeitorVisual
+from app.regras import motor
 from app.servico import ServicoExtracao
 from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png, montar_cliente
 
@@ -84,6 +87,32 @@ def test_versao_diferente_nao_usa_cache(settings, repositorio, objetos, gravar, 
     outro_modelo = settings.model_copy(update={"leitor_visual_modelo": "gpt-6.1-sol"})
     servico = ServicoExtracao(outro_modelo, criar_esteira(outro_modelo), repositorio, objetos)
     _post(montar_cliente(outro_modelo, servico), conteudo)
+    assert contador["visual"] == 2
+
+
+def test_configuracao_mais_restrita_nao_reaproveita_aprovado(
+    settings, repositorio, objetos, gravar, contador, monkeypatch
+) -> None:
+    """An APROVADO cached while NAO_VERIFICAVEL could approve is not returned once the
+    operator tightens `APROVAR_CRITICO_NAO_VERIFICAVEL`: that would be an escaped approval."""
+    validar = motor.validar
+
+    def cpf_nao_verificavel(*args, **kwargs):
+        resultado = validar(*args, **kwargs)
+        por_campo = {**resultado.por_campo, "cpf": StatusValidacao.NAO_VERIFICAVEL}
+        return replace(resultado, por_campo=por_campo, motivos={**resultado.motivos, "cpf": []})
+
+    monkeypatch.setattr(motor, "validar", cpf_nao_verificavel)
+    conteudo = imagem_png(8)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+
+    def postar(aprovar: bool):
+        s = settings.model_copy(update={"aprovar_critico_nao_verificavel": aprovar})
+        servico = ServicoExtracao(s, criar_esteira(s), repositorio, objetos)
+        return _post(montar_cliente(s, servico), conteudo).json()
+
+    assert postar(True)["status"] == "APROVADO"
+    assert postar(False)["status"] == "REVISAO"
     assert contador["visual"] == 2
 
 
