@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from avaliacao.relatorio import _brl, _ms, _num, _pct
+from avaliacao.relatorio import _brl, _ms, _num, _pct, ids_itens
 
 LINHAS: list[tuple[str, Any]] = [
     ("Leitor visual", lambda r: r["execucao"].get("leitor_visual", "—")),
@@ -138,7 +138,28 @@ def comparar(relatorios: list[dict[str, Any]]) -> str:
     particoes = {r["execucao"].get("particao") for r in relatorios}
     if len(particoes) > 1:
         linhas += ["", "> Atenção: as rodadas usam partições diferentes; não compare os números."]
+    linhas += ["", _nota_itens(relatorios)]
     return "\n".join(linhas) + "\n"
+
+
+def _nota_itens(relatorios: list[dict[str, Any]]) -> str:
+    """Whether every run evaluated the same originals, each against the first, by count.
+
+    "—" when any report predates `ids_itens`: its population is unknown.
+    """
+    conjuntos = [c for c in map(ids_itens, relatorios) if c is not None]
+    if not conjuntos or len(conjuntos) < len(relatorios):
+        return "Itens avaliados: —."
+    primeiro, *outros = conjuntos
+    nomes = [str(r["execucao"]["nome"]) for r in relatorios]
+    diferencas = [
+        f"{len(primeiro - c)} só em {nomes[0]}, {len(c - primeiro)} só em {nome}"
+        for nome, c in zip(nomes[1:], outros, strict=True)
+        if c != primeiro
+    ]
+    if not diferencas:
+        return "Itens avaliados: mesmos itens em todas as rodadas."
+    return f"> Atenção: itens diferentes: {'; '.join(diferencas)}; não compare os números."
 
 
 def carregar(caminhos: list[Path]) -> list[dict[str, Any]]:

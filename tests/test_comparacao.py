@@ -223,6 +223,8 @@ def test_rodadas_reais_lado_a_lado_sem_valor_de_campo(gabarito: Path, tmp_path: 
     for titulo in LINHAS_ESTEIRA:
         assert _linha(texto, titulo)[0] != "—", titulo
     assert _linha(texto, "Taxa de aprovação")[0] != _linha(texto, "Taxa de aprovação")[1]
+    # Same ground truth and partition: the same originals.
+    assert "Itens avaliados: mesmos itens em todas as rodadas." in texto
 
     digitos_texto = re.sub(r"\D", "", texto)
     valores = [
@@ -258,6 +260,41 @@ def test_nome_com_barra_vertical_nao_quebra_a_tabela() -> None:
     tabela = comparar([_relatorio("a|b"), _relatorio("c")])
     cabecalho = next(linha for linha in tabela.splitlines() if linha.startswith("| Métrica"))
     assert cabecalho == "| Métrica | a\\|b | c |"
+
+
+def _com_ids(nome: str, ids: list[str]) -> dict[str, Any]:
+    r = _relatorio(nome)
+    r["execucao"]["ids_itens"] = ids
+    return r
+
+
+def _nota_itens(tabela: str) -> str:
+    return next(x for x in tabela.splitlines() if "Itens avaliados" in x or "itens diferentes" in x)
+
+
+def test_mesmos_itens() -> None:
+    ids = ["0a1b2c3d4e5f", "111111111111"]
+    tabela = comparar([_com_ids("a", ids), _com_ids("b", list(reversed(ids)))])
+    assert _nota_itens(tabela) == "Itens avaliados: mesmos itens em todas as rodadas."
+    assert "Atenção" not in tabela
+
+
+def test_itens_diferentes_dizem_quantos_so_em_cada() -> None:
+    a = _com_ids("a", ["0a1b2c3d4e5f", "111111111111"])
+    b = _com_ids("b", ["111111111111", "222222222222", "333333333333"])
+    c = _com_ids("c", ["0a1b2c3d4e5f", "111111111111"])
+    tabela = comparar([a, b, c])
+    nota = _nota_itens(tabela)
+    assert nota == "> Atenção: itens diferentes: 1 só em a, 2 só em b; não compare os números."
+    # Counts only, never the ids.
+    assert "222222222222" not in tabela
+
+
+def test_relatorio_sem_ids_mostra_traco() -> None:
+    """A report from before `ids_itens`: the populations can't be compared, and no warning."""
+    tabela = comparar([_relatorio("antigo"), _com_ids("novo", ["0a1b2c3d4e5f"])])
+    assert _nota_itens(tabela) == "Itens avaliados: —."
+    assert "Atenção" not in tabela
 
 
 def test_carregar_le_os_json(tmp_path: Path) -> None:
