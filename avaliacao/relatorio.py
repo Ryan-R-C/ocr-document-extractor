@@ -31,6 +31,12 @@ def _ok(atingida: bool | None) -> str:
     return {True: "✅", False: "❌", None: "—"}[atingida]
 
 
+def ids_itens(relatorio: dict[str, Any]) -> set[str] | None:
+    """Short ids of the originals a run evaluated; None for a report from before the key."""
+    ids = relatorio.get("execucao", {}).get("ids_itens")
+    return {str(i) for i in ids} if isinstance(ids, list) else None
+
+
 def _tabela_grupo(titulo: str, grupos: dict[str, dict[str, Any]]) -> list[str]:
     linhas = [
         "",

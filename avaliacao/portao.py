@@ -29,7 +29,7 @@ from typing import Any
 
 from avaliacao import relatorio_nao_aprovados
 from avaliacao.estatistica import DEMONSTRADA, VIOLADA
-from avaliacao.relatorio import _brl, _contagem, _ms, _pct, _rotulo_opcao
+from avaliacao.relatorio import _brl, _contagem, _ms, _pct, _rotulo_opcao, ids_itens
 from avaliacao.relatorio_confianca import _ic
 
 A_ESCREVER = "_a escrever_"
@@ -158,6 +158,7 @@ def _cabecalho(
                 "esteira, não a qualidade final.",
             ]
     _avisos_de_cobertura(doc, [ajuste, *([holdout] if holdout else [])])
+    _avisos_de_populacao(doc, ajuste, holdout, baselines)
 
 
 def _interrupcao(r: Rodada) -> str | None:
@@ -270,6 +271,39 @@ def _avisos_de_cobertura(doc: Documento, rodadas: list[Rodada]) -> None:
                 f"{r.rotulo} terminaram com erro de provider e ficaram fora do veredito: não "
                 "contam como erro escapado nem como alucinação."
             )
+
+
+def _avisos_de_populacao(
+    doc: Documento, ajuste: Rodada, holdout: Rodada | None, baselines: list[Rodada]
+) -> None:
+    """Warns when the runs did not evaluate the items the comparison assumes.
+
+    The tuning and holdout runs must share no item (invariant 12); a baseline must cover
+    the same items as the run of its partition (the tuning run when none matches). Counts
+    only, never the ids. Warnings only: whether an overlap makes the verdict invalid is an
+    open decision. A report from before `ids_itens` gets no such warning.
+    """
+    ids_ajuste = ids_itens(ajuste.relatorio)
+    if holdout is not None:
+        ids_holdout = ids_itens(holdout.relatorio)
+        comuns = len(ids_ajuste & ids_holdout) if ids_ajuste and ids_holdout else 0
+        if comuns:
+            doc.avisar(
+                f"As rodadas de ajuste e holdout têm {comuns} item(ns) em comum (mesmo "
+                "sha256): o holdout deveria ser disjunto do ajuste e nunca usado para ajustar "
+                "nada (invariante 12). Confira a partição do gabarito."
+            )
+    rodadas = [ajuste, *([holdout] if holdout else [])]
+    for b in baselines:
+        ref = next((r for r in rodadas if r.particao == b.particao), ajuste)
+        ids_b, ids_ref = ids_itens(b.relatorio), ids_itens(ref.relatorio)
+        if ids_b is None or ids_ref is None or ids_b == ids_ref:
+            continue
+        doc.avisar(
+            f"O {b.rotulo} e o {ref.rotulo} avaliaram itens diferentes: "
+            f"{len(ids_b - ids_ref)} só no {b.papel}, {len(ids_ref - ids_b)} só no "
+            f"{ref.papel}; a comparação com o baseline mistura populações."
+        )
 
 
 # ---------------------------------------------------------------- 2. Veredito
