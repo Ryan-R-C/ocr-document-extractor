@@ -113,8 +113,20 @@ def _ler_registros(
         dialeto = csv.Sniffer().sniff(linhas[0], delimiters=",;")
     if dialeto is None:
         raise CsvInvalido(nome_csv, "separador não reconhecido na linha 1 (use , ou ;)")
-    # strict: a quote still open at the end of the file is an error, not one huge last cell.
-    leitor = csv.reader(linhas, dialect=dialeto, strict=True)
+    # The sniffer only picks the separator (and whether the header puts a space after it).
+    # Its quoting comes from the header alone, which Excel never quotes, so it would read
+    # `"A ""B"" C"` as `A "B"" C"`: quotes are always RFC 4180, a quote doubled inside a
+    # quoted cell, as Excel saves it. strict: a quote still open at the end of the file is an
+    # error, not one huge last cell.
+    leitor = csv.reader(
+        linhas,
+        delimiter=dialeto.delimiter,
+        skipinitialspace=dialeto.skipinitialspace,
+        quotechar='"',
+        doublequote=True,
+        escapechar=None,
+        strict=True,
+    )
     registros: list[tuple[int, list[str]]] = []
     quebrado: int | None = None
     while True:
@@ -159,9 +171,9 @@ def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarit
     problemas: list[str] = []
     cabecalho, registros = _ler_registros(caminho_csv.name, _ler_linhas(caminho_csv))
     for numero, celulas in registros:
+        if not any(c.strip() for c in celulas):
+            continue  # a blank row: Excel often leaves rows of only separators at the end
         linha = dict(zip(cabecalho, celulas, strict=False))  # the counts are checked below
-        if not (linha.get("arquivo") or "").strip():
-            continue  # linha em branco (o Excel costuma deixar algumas no fim)
         try:
             # A cell too many or too few moves every value after it into another column.
             # Empty cells past the last column (a stray ";" at the end) change nothing.
@@ -169,6 +181,9 @@ def importar_csv(caminho_csv: Path, dir_imagens: Path) -> tuple[list[ItemGabarit
                 raise ValueError(
                     f"{len(celulas)} células para {len(cabecalho)} colunas no cabeçalho"
                 )
+            # A row with values but no image is a ground-truth item, not a blank row.
+            if not linha["arquivo"].strip():
+                raise ValueError("arquivo vazio")
             caminho = dir_imagens / linha["arquivo"]
             if not caminho.is_file():
                 raise ValueError("arquivo não encontrado")

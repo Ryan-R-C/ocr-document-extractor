@@ -887,3 +887,139 @@ def test_linha_com_celulas_a_menos_ou_a_mais_e_problema(
     assert [i.arquivo for i in ler_manifesto(tmp_path / "manifesto.jsonl")] == ["d.png"]
     assert _CPF_CELULA not in saida.out + saida.err
     assert NOME_SINTETICO not in saida.out + saida.err
+
+
+@pytest.mark.parametrize("separador", [";", ","])
+def test_aspas_dobradas_numa_celula_entre_aspas_sao_uma_aspa(
+    tmp_path: Path, separador: str
+) -> None:
+    """Excel puts a cell that holds a quote or the separator between quotes, and doubles each
+    quote inside it (RFC 4180): `"A ""B"" C"` is `A "B" C`. Its header has no quotes."""
+    imagens = tmp_path / "imagens"
+    imagens.mkdir()
+    for n, nome in enumerate("ab"):
+        Image.new("RGB", (40, 30), (n * 60, 0, 0)).save(imagens / f"{nome}.png")
+    primeiro, meio, ultimo = NOME_SINTETICO.split()
+    com_aspas = f'{primeiro} "{meio}" {ultimo}'
+    com_separador = f"{ultimo}{separador} {primeiro}"
+
+    def entre_aspas(texto: str) -> str:
+        return '"' + texto.replace('"', '""') + '"'
+
+    fixas = separador.join(["CPF", "CPF_CARTAO", "SP", "FRENTE", "foto", _CPF_CELULA])
+    caminho_csv = tmp_path / "lote.csv"
+    caminho_csv.write_bytes(
+        "".join(
+            f"{linha}\r\n"
+            for linha in (
+                _CABECALHO.replace(";", separador),
+                separador.join(["a.png", fixas, entre_aspas(com_aspas)]),
+                separador.join(["b.png", fixas, entre_aspas(com_separador)]),
+            )
+        ).encode("utf-8")
+    )
+    manifesto = tmp_path / "manifesto.jsonl"
+    assert _importar(caminho_csv, imagens, manifesto) == 0
+    assert {i.arquivo: i.campos["nome"].valor for i in ler_manifesto(manifesto)} == {
+        "a.png": com_aspas,
+        "b.png": com_separador,
+    }
+
+
+def _imagens_ab(tmp_path: Path) -> Path:
+    imagens = tmp_path / "imagens"
+    imagens.mkdir()
+    for n, nome in enumerate("ab"):
+        Image.new("RGB", (40, 30), (n * 60, 0, 0)).save(imagens / f"{nome}.png")
+    return imagens
+
+
+_RESTO_DA_LINHA = f"CPF;CPF_CARTAO;SP;FRENTE;foto;{_CPF_CELULA};{_NOME_CELULA}"
+
+
+def test_linha_em_branco_e_so_de_separadores_e_pulada(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Excel leaves rows of only separators at the end of a sheet: they are no rows at all."""
+    imagens = _imagens_ab(tmp_path)
+    caminho_csv = tmp_path / "lote.csv"
+    caminho_csv.write_text(
+        f"{_CABECALHO}\n"
+        f"a.png;{_RESTO_DA_LINHA}\n"
+        "\n"  # an empty line
+        "  ; \t;\n"  # blank cells
+        f"b.png;{_RESTO_DA_LINHA}\n"
+        ";;;;;;;\n"  # only separators, one cell per column
+        ";;;;;;;;;;\n",  # more separators than columns
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert _importar(caminho_csv, imagens, tmp_path / "manifesto.jsonl") == 0
+    assert capsys.readouterr().out.splitlines()[0] == "2 itens importados; 0 problemas"
+    assert [i.arquivo for i in ler_manifesto(tmp_path / "manifesto.jsonl")] == ["a.png", "b.png"]
+
+
+def test_linha_com_celulas_mas_sem_arquivo_e_problema(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A row with a value in it but a blank `arquivo` is a ground-truth item whose image is
+    unknown: it is a problem, and the message quotes none of its cells."""
+    imagens = _imagens_ab(tmp_path)
+    caminho_csv = tmp_path / "lote.csv"
+    caminho_csv.write_text(
+        f"{_CABECALHO}\n"
+        f"a.png;{_RESTO_DA_LINHA}\n"
+        f";{_RESTO_DA_LINHA}\n"
+        f"  ;{_RESTO_DA_LINHA}\n"  # only spaces in `arquivo`
+        f"b.png;{_RESTO_DA_LINHA}\n"
+        ";;;;;;;\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert _importar(caminho_csv, imagens, tmp_path / "manifesto.jsonl") == 1
+    saida = capsys.readouterr()
+    assert saida.out.splitlines()[:3] == [
+        "2 itens importados; 2 problemas",
+        "  lote.csv: linha 3: ValueError: arquivo vazio",
+        "  lote.csv: linha 4: ValueError: arquivo vazio",
+    ]
+    assert [i.arquivo for i in ler_manifesto(tmp_path / "manifesto.jsonl")] == ["a.png", "b.png"]
+    assert _CPF_CELULA not in saida.out + saida.err
+    assert NOME_SINTETICO not in saida.out + saida.err
+
+
+def test_linha_sem_arquivo_nao_remove_nada(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The `arquivo` cell of a row was cleared and the rest of the row stayed: with
+    `--remover-ausentes`, its old item must not leave the manifest as a removed row."""
+    manifesto, todos = _gabarito_particionado(tmp_path, 12)
+    antes = {i.sha256: i for i in ler_manifesto(manifesto)}
+    caminho_csv = tmp_path / "gabarito.csv"
+    _escrever_csv(caminho_csv, todos)
+    sem_arquivo = todos[2]
+    linhas = caminho_csv.read_text(encoding="utf-8").splitlines()
+    assert linhas[3].startswith(f"{sem_arquivo.arquivo};")
+    linhas[3] = linhas[3].removeprefix(sem_arquivo.arquivo)
+    caminho_csv.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+
+    capsys.readouterr()
+    assert _importar(caminho_csv, manifesto.parent, manifesto, "--remover-ausentes") == 1
+    saida = capsys.readouterr()
+
+    assert saida.out.splitlines()[:2] == [
+        f"{len(todos) - 1} itens importados; 1 problemas",
+        "  gabarito.csv: linha 4: ValueError: arquivo vazio",
+    ]
+    depois = {i.sha256: i for i in ler_manifesto(manifesto)}
+    assert depois[sem_arquivo.sha256] == antes[sem_arquivo.sha256]
+    assert {sha: i.particao for sha, i in depois.items()} == {
+        sha: i.particao for sha, i in antes.items()
+    }
+    assert "saíram do manifesto" not in saida.out
+    assert "remoções não aplicadas" in saida.out
+    # Values of two characters or fewer (UF codes, CNH categories) would match by chance.
+    valores = [v.valor for v in sem_arquivo.campos.values() if v.valor and len(v.valor) > 2]
+    assert valores
+    for valor in valores:
+        assert valor not in saida.out + saida.err
