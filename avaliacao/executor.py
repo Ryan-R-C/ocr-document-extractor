@@ -147,6 +147,9 @@ async def avaliar(
         await asyncio.to_thread(aquecer)
     inicio = agora or datetime.now(UTC)
     relogio = time.perf_counter()
+    # With REGRAS_DATA_PROCESSAMENTO unset, each document takes today in REGRAS_FUSO
+    # (decision 112): the date recorded is the one at the start of the run.
+    data_regras = settings.data_processamento()
 
     pasta = config.saida / f"{config.nome}-{particao}-{inicio.strftime('%Y%m%dT%H%M%SZ')}"
     pasta.mkdir(parents=True, exist_ok=True)
@@ -211,6 +214,12 @@ async def avaliar(
             else [],
             "gabarito": str(config.gabarito.name),
             "itens": len(itens),
+            # Which originals the run evaluated, so portão and comparar can tell two
+            # populations apart: short sha256 ids, never file names (invariant 10). The
+            # erased-field variants are left out: they derive from these originals.
+            "ids_itens": sorted(i.sha256[:12] for i in itens),
+            "regras_data_processamento": data_regras.isoformat(),
+            "regras_data_fixada": settings.regras_data_processamento is not None,
             "variantes": len(variantes.itens),
             "campo_apagado_pulados_sem_caixa": variantes.pulados_sem_caixa,
             "campo_apagado_pulados_formato": variantes.pulados_formato,
