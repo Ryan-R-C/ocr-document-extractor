@@ -97,7 +97,9 @@ Response `200` (fields approved or sent to review; values below are synthetic):
 - `sinalizacoes` are policy flags (photocopy, screenshot, expired document…): they inform
   and never block.
 - `versao_pipeline` records provider, model, prompt hash, schema version and rule version,
-  so any result can be reproduced.
+  so any result can be reproduced. It ends with `config:<hash>`, a short hash of every
+  other setting that can change a result, so a configuration change never reuses a cached
+  result.
 
 Errors always carry `id_processamento`, an `erro` code, a list of `motivos` and an
 `acao_sugerida`:
