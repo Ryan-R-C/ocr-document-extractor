@@ -2,15 +2,45 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from app.config import Settings
+from avaliacao import sintetico
 from avaliacao.comparacao import carregar, comparar
+from avaliacao.estatistica import avaliar_meta
+from avaliacao.executor import ConfigAvaliacao, avaliar
+from avaliacao.gabarito import ler_manifesto
+
+CRITICOS = 40
+
+# Full-pipeline rows, in table order.
+LINHAS_ESTEIRA = (
+    "Erro escapado (esteira)",
+    "Erro escapado (esteira): limite sup. 95% · status",
+    "Alucinações em críticos aprovados (esteira, com campo apagado)",
+    "Taxa de aprovação",
+    "Taxa de revisão",
+    "Taxa de ancoragem (antes da releitura)",
+    "Taxa de ancoragem efetiva (depois da releitura)",
+    "Taxa de releitura (críticos lidos)",
+)
 
 
-def _relatorio(nome: str, particao: str = "ajuste") -> dict[str, Any]:
+def _relatorio(
+    nome: str,
+    particao: str = "ajuste",
+    escapados: int = 0,
+    alucinacoes: int = 0,
+    taxa_revisao: float = 0.25,
+) -> dict[str, Any]:
+    """The measurement-mode figures are fixed; the pipeline ones vary with the arguments."""
     return {
         "execucao": {
             "nome": nome,
@@ -32,6 +62,22 @@ def _relatorio(nome: str, particao: str = "ajuste") -> dict[str, Any]:
                 "taxa_422": 0.125,
                 "custo_brl": {"media": 0.01, "p95": 0.02},
                 "latencia_ms": {"total": {"p50": 1200.0, "p95": 2500.4}},
+                "criticos_aprovados": CRITICOS,
+                "erros_escapados": escapados,
+                "taxa_erro_escapado": escapados / CRITICOS,
+                "alucinacoes_criticos_aprovados_incluindo_campo_apagado": alucinacoes,
+                "taxa_aprovacao": 1 - taxa_revisao - 0.125,
+                "taxa_revisao": taxa_revisao,
+                "segundo_leitor": {
+                    "taxa_ancoragem": 0.9,
+                    "taxa_ancoragem_efetiva": 0.95,
+                    "taxa_releitura": 0.1,
+                    "releituras": 4,
+                    "criticos_lidos": CRITICOS,
+                },
+            },
+            "confianca": {
+                "esteira": {"erro_escapado": avaliar_meta(escapados, CRITICOS, 0.005).como_dict()}
             },
             "campo_apagado": {"alucinacoes": 0},
             "tokens": {"extracao": {"entrada_media": 12345.0}},
@@ -83,6 +129,116 @@ def test_campo_apagado_mostra_quantos_foram_lidos() -> None:
         "não medido (lidas 0 de 5)",
         "0",
     ]
+
+
+def test_esteira_mostra_o_que_a_medicao_nao_ve() -> None:
+    """Same VLM reads (same measurement figures), different OCR, anchoring or rules: only
+    the full-pipeline rows tell the two runs apart."""
+    a = _relatorio("a")
+    b = _relatorio("b", escapados=2, alucinacoes=1, taxa_revisao=0.5)
+    tabela = comparar([a, b])
+    assert _linha(tabela, "Erro escapado (medição)") == ["0.00%", "0.00%"]
+    assert _linha(tabela, "Alucinações em críticos (medição)") == ["0", "0"]
+    assert _linha(tabela, "Erro escapado (esteira)") == ["0.00% (0/40)", "5.00% (2/40)"]
+    assert _linha(tabela, "Erro escapado (esteira): limite sup. 95% · status") == [
+        "7.22% · não demonstrada por amostra pequena",
+        "14.92% · violada",
+    ]
+    assert _linha(tabela, "Alucinações em críticos aprovados (esteira, com campo apagado)") == [
+        "0",
+        "1",
+    ]
+    assert _linha(tabela, "Taxa de aprovação") == ["62.50%", "37.50%"]
+    assert _linha(tabela, "Taxa de revisão") == ["25.00%", "50.00%"]
+    assert _linha(tabela, "Taxa de ancoragem (antes da releitura)") == ["90.00%"] * 2
+    assert _linha(tabela, "Taxa de ancoragem efetiva (depois da releitura)") == ["95.00%"] * 2
+    assert _linha(tabela, "Taxa de releitura (críticos lidos)") == ["10.00% (4/40)"] * 2
+    # Figures only: which run is better is the owner's call.
+    assert "melhor" not in tabela.lower() and "pior" not in tabela.lower()
+
+
+def test_relatorio_antigo_sem_as_chaves_da_esteira_mostra_traco() -> None:
+    antigo = _relatorio("antigo")
+    geral = antigo["metricas"]["geral"]
+    for chave in (
+        "criticos_aprovados",
+        "erros_escapados",
+        "taxa_erro_escapado",
+        "alucinacoes_criticos_aprovados_incluindo_campo_apagado",
+        "taxa_aprovacao",
+        "taxa_revisao",
+        "segundo_leitor",
+    ):
+        del geral[chave]
+    del antigo["metricas"]["confianca"]
+    # Has the escaped error but predates the confidence section.
+    sem_confianca = _relatorio("sem_confianca")
+    del sem_confianca["metricas"]["confianca"]
+    tabela = comparar([antigo, sem_confianca, _relatorio("novo")])
+    for titulo in LINHAS_ESTEIRA:
+        assert _linha(tabela, titulo)[0] == "—", titulo
+        assert _linha(tabela, titulo)[2] != "—", titulo
+    assert _linha(tabela, "Erro escapado (esteira)")[1] == "0.00% (0/40)"
+    assert _linha(tabela, "Erro escapado (esteira): limite sup. 95% · status")[1] == "—"
+
+
+def _rodar(gabarito: Path, saida: Path, leitor_texto: str) -> dict[str, Any]:
+    config = ConfigAvaliacao.model_validate(
+        {
+            "nome": f"teste-{leitor_texto}",
+            "gabarito": gabarito / "manifesto.jsonl",
+            "saida": saida,
+            "settings": {
+                "leitor_visual_provider": "fake",
+                "leitor_texto_provider": leitor_texto,
+                "localizador_provider": "fake",
+                "fake_gravacoes_dir": str(gabarito / "gravacoes"),
+            },
+        }
+    )
+    relatorio, _ = asyncio.run(
+        avaliar(config, "ajuste", settings=Settings(_env_file=None, **config.settings))
+    )
+    # Round trip through JSON, as the command reads it.
+    resultado: dict[str, Any] = json.loads(json.dumps(relatorio))
+    return resultado
+
+
+@pytest.fixture(scope="module")
+def gabarito(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    destino = tmp_path_factory.mktemp("gabarito-comparacao")
+    sintetico.gerar(destino, quantidade=6, semente=5)
+    return destino
+
+
+def test_rodadas_reais_lado_a_lado_sem_valor_de_campo(gabarito: Path, tmp_path: Path) -> None:
+    """Two real runs with the same fake VLM, with and without the OCR: the measurement rows
+    match and the pipeline rows come from each report. No field value reaches the output
+    (invariant 10)."""
+    com_ocr = _rodar(gabarito, tmp_path, "fake")
+    sem_ocr = _rodar(gabarito, tmp_path, "nenhum")
+    texto = comparar([com_ocr, sem_ocr])
+    erro_medicao = _linha(texto, "Erro escapado (medição)")
+    assert erro_medicao[0] == erro_medicao[1] != "—"
+    for titulo in LINHAS_ESTEIRA:
+        assert _linha(texto, titulo)[0] != "—", titulo
+    assert _linha(texto, "Taxa de aprovação")[0] != _linha(texto, "Taxa de aprovação")[1]
+
+    digitos_texto = re.sub(r"\D", "", texto)
+    valores = [
+        v.valor
+        for item in ler_manifesto(gabarito / "manifesto.jsonl")
+        for v in item.campos.values()
+        if v.valor
+    ]
+    assert valores
+    for valor in valores:
+        if len(valor) >= 5:
+            assert valor not in texto
+        digitos = re.sub(r"\D", "", valor)
+        if len(digitos) >= 8:
+            assert digitos not in digitos_texto
+    assert "imagens/" not in texto and ".png" not in texto
 
 
 def test_particoes_diferentes_avisam() -> None:
