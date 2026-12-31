@@ -887,3 +887,40 @@ def test_linha_com_celulas_a_menos_ou_a_mais_e_problema(
     assert [i.arquivo for i in ler_manifesto(tmp_path / "manifesto.jsonl")] == ["d.png"]
     assert _CPF_CELULA not in saida.out + saida.err
     assert NOME_SINTETICO not in saida.out + saida.err
+
+
+@pytest.mark.parametrize("separador", [";", ","])
+def test_aspas_dobradas_numa_celula_entre_aspas_sao_uma_aspa(
+    tmp_path: Path, separador: str
+) -> None:
+    """Excel puts a cell that holds a quote or the separator between quotes, and doubles each
+    quote inside it (RFC 4180): `"A ""B"" C"` is `A "B" C`. Its header has no quotes."""
+    imagens = tmp_path / "imagens"
+    imagens.mkdir()
+    for n, nome in enumerate("ab"):
+        Image.new("RGB", (40, 30), (n * 60, 0, 0)).save(imagens / f"{nome}.png")
+    primeiro, meio, ultimo = NOME_SINTETICO.split()
+    com_aspas = f'{primeiro} "{meio}" {ultimo}'
+    com_separador = f"{ultimo}{separador} {primeiro}"
+
+    def entre_aspas(texto: str) -> str:
+        return '"' + texto.replace('"', '""') + '"'
+
+    fixas = separador.join(["CPF", "CPF_CARTAO", "SP", "FRENTE", "foto", _CPF_CELULA])
+    caminho_csv = tmp_path / "lote.csv"
+    caminho_csv.write_bytes(
+        "".join(
+            f"{linha}\r\n"
+            for linha in (
+                _CABECALHO.replace(";", separador),
+                separador.join(["a.png", fixas, entre_aspas(com_aspas)]),
+                separador.join(["b.png", fixas, entre_aspas(com_separador)]),
+            )
+        ).encode("utf-8")
+    )
+    manifesto = tmp_path / "manifesto.jsonl"
+    assert _importar(caminho_csv, imagens, manifesto) == 0
+    assert {i.arquivo: i.campos["nome"].valor for i in ler_manifesto(manifesto)} == {
+        "a.png": com_aspas,
+        "b.png": com_separador,
+    }

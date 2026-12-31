@@ -113,8 +113,20 @@ def _ler_registros(
         dialeto = csv.Sniffer().sniff(linhas[0], delimiters=",;")
     if dialeto is None:
         raise CsvInvalido(nome_csv, "separador não reconhecido na linha 1 (use , ou ;)")
-    # strict: a quote still open at the end of the file is an error, not one huge last cell.
-    leitor = csv.reader(linhas, dialect=dialeto, strict=True)
+    # The sniffer only picks the separator (and whether the header puts a space after it).
+    # Its quoting comes from the header alone, which Excel never quotes, so it would read
+    # `"A ""B"" C"` as `A "B"" C"`: quotes are always RFC 4180, a quote doubled inside a
+    # quoted cell, as Excel saves it. strict: a quote still open at the end of the file is an
+    # error, not one huge last cell.
+    leitor = csv.reader(
+        linhas,
+        delimiter=dialeto.delimiter,
+        skipinitialspace=dialeto.skipinitialspace,
+        quotechar='"',
+        doublequote=True,
+        escapechar=None,
+        strict=True,
+    )
     registros: list[tuple[int, list[str]]] = []
     quebrado: int | None = None
     while True:
