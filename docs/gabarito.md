@@ -65,7 +65,9 @@ uv run comparar <a>/relatorio.json <b>/relatorio.json [--saida <comparacao.md>]
 `comparar` shows the full pipeline's escaped error (with its 95% upper limit and status) and
 hallucinations in approved critical fields in rows marked "(esteira)", apart from the
 "(medição)" rows, plus the approval, review, anchoring and re-read rates; a key an older
-`relatorio.json` lacks shows as "—".
+`relatorio.json` lacks shows as "—". A note under the table says whether every run evaluated
+the same originals ("mesmos itens", or "itens diferentes" with the count only in each run),
+or "—" when a report predates `execucao.ids_itens`.
 
 **An invalid manifest line.** Every command that reads the manifest (`particionar`,
 `validar`, `estratificar`, `apagar-campos`, `importar-csv` over an existing `--saida`,
@@ -128,6 +130,13 @@ generated but some or all of their erased fields never reached the VLM read
 (`metricas.campo_apagado.lidas` below `campos_apagados`), with the counts and the reasons;
 with none read, it says the hallucination was not measured. A `relatorio.json` from before
 `lidas` existed gets no such warning. These warnings do not change the verdict.
+
+Each run records in `execucao` the short sha256 ids of the originals it evaluated
+(`ids_itens`, sorted, without the erased-field variants) and the rules date it used
+(`regras_data_processamento`, with `regras_data_fixada` false when it was the day of the
+run). The draft warns, by count and never by id, when the tuning and holdout runs share any
+item, and when a baseline's ids differ from those of the run of its partition (the tuning
+run when none matches); reports without `ids_itens` get neither warning.
 
 ### Estimativa de custo e orçamento
 
