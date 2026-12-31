@@ -6,10 +6,12 @@ import inspect
 import re
 import typing
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+import app.prompts
 from app.api.contrato import TipoDocumento
 from app.config import Settings, interpretar_duracao
 from app.core import pipeline
@@ -127,12 +129,20 @@ def test_sem_campo_de_raciocinio(schema) -> None:
             assert not any(r in nome.lower() for r in RACIOCINIO), f"{caminho}/{nome}"
 
 
-def test_prompts_sem_dados_realistas() -> None:
-    for nome in ("leitura_visual", "releitura"):
-        texto = carregar(nome)
-        assert not re.search(r"\d{3}\.?\d{3}\.?\d{3}-?\d{2}", texto)
-        assert not re.search(r"\d{2}/\d{2}/\d{4}", texto)
+# Every prompt file `carregar` can load, from the folder `hash_prompts` reads.
+PROMPTS = sorted(p.stem for p in Path(app.prompts.__file__).parent.glob("*.md"))
+
+
+def test_prompts_encontrados() -> None:
+    assert PROMPTS, "no prompt found: the sweep below would check nothing"
     assert len(hash_prompts()) == 8
+
+
+@pytest.mark.parametrize("nome", PROMPTS)
+def test_prompts_sem_dados_realistas(nome) -> None:
+    texto = carregar(nome)
+    assert not re.search(r"\d{3}\.?\d{3}\.?\d{3}-?\d{2}", texto)
+    assert not re.search(r"\d{2}/\d{2}/\d{4}", texto)
 
 
 @pytest.mark.parametrize(
@@ -237,8 +247,6 @@ def test_configuracao_por_ambiente(monkeypatch) -> None:
 
 
 def test_env_example_cobre_a_configuracao() -> None:
-    from pathlib import Path
-
     exemplo = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
     declaradas = {
         linha.split("=", 1)[0].lstrip("# ").strip()
