@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -61,6 +63,9 @@ def test_avaliador_ponta_a_ponta(gabarito: Path, tmp_path: Path) -> None:
     assert execucao["itens"] == len(itens)
     assert execucao["variantes"] > 0
     assert execucao["stubs_ativos"] == []
+    # REGRAS_DATA_PROCESSAMENTO unset: the rules use today in REGRAS_FUSO, recorded as such.
+    assert execucao["regras_data_fixada"] is False
+    assert date.fromisoformat(execucao["regras_data_processamento"])
 
     geral = m["geral"]
     assert geral["documentos"] == len(itens)
@@ -103,6 +108,44 @@ def test_avaliador_ponta_a_ponta(gabarito: Path, tmp_path: Path) -> None:
     texto = (pasta / "relatorio.md").read_text(encoding="utf-8")
     assert f"lidas {ca['lidas']} de {ca['campos_apagados']}" in texto
     assert "não medido" not in texto
+
+
+def test_execucao_registra_os_itens_e_a_data_das_regras(gabarito: Path, tmp_path: Path) -> None:
+    """The run records which originals it evaluated (short sha256 ids, sorted) and the rules
+    date it used, so portão and comparar can tell two populations apart. Ids only: no file
+    name and no field value (invariant 10)."""
+    config = _config(gabarito, tmp_path)
+    config.settings["regras_data_processamento"] = "2026-03-04"
+    relatorio, pasta = asyncio.run(avaliar(config, "ajuste", settings=_settings(config)))
+
+    originais = [
+        i
+        for i in ler_manifesto(gabarito / "manifesto.jsonl")
+        if i.particao == "ajuste" and i.variante_de is None
+    ]
+    execucao = relatorio["execucao"]
+    ids = execucao["ids_itens"]
+    # The erased-field variants derive from the originals and are left out.
+    assert execucao["variantes"] > 0
+    assert len(ids) == len(originais) == execucao["itens"]
+    assert ids == sorted(i.sha256[:12] for i in originais)
+    assert all(re.fullmatch(r"[0-9a-f]{12}", i) for i in ids)
+    assert execucao["regras_data_processamento"] == "2026-03-04"
+    assert execucao["regras_data_fixada"] is True
+    assert json.loads((pasta / "relatorio.json").read_text())["execucao"]["ids_itens"] == ids
+
+    texto = json.dumps(execucao, ensure_ascii=False)
+    for item in originais:
+        assert Path(item.arquivo).name not in texto and Path(item.arquivo).stem not in texto
+    valores = [v.valor for item in originais for v in item.campos.values() if v.valor]
+    assert valores
+    digitos_ids = "".join(re.sub(r"\D", "", i) for i in ids)
+    for valor in valores:
+        if len(valor) >= 5:
+            assert valor not in texto
+        digitos = re.sub(r"\D", "", valor)
+        if len(digitos) >= 8:
+            assert digitos not in digitos_ids
 
 
 def test_campo_apagado_sem_leitura_nao_e_medido(gabarito: Path, tmp_path: Path) -> None:

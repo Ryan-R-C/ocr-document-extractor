@@ -416,6 +416,89 @@ def test_relatorio_antigo_sem_contagem_de_lidas(rodadas: dict[str, dict[str, Any
     assert avisos == []
 
 
+def test_mesmas_populacoes_nao_avisam(rodadas: dict[str, dict[str, Any]]) -> None:
+    """Disjoint tuning and holdout, baseline on the tuning run's very items: no warning."""
+    ids = {nome: set(r["execucao"]["ids_itens"]) for nome, r in rodadas.items()}
+    assert ids["ajuste"] and ids["holdout"]
+    assert not ids["ajuste"] & ids["holdout"]
+    assert ids["baseline"] == ids["ajuste"]
+
+    _, avisos = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+
+    assert avisos == []
+
+
+def test_ajuste_e_holdout_com_item_em_comum_avisam_sem_mudar_o_veredito(
+    rodadas: dict[str, dict[str, Any]],
+) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    holdout = copy.deepcopy(rodadas["holdout"])
+    comum = rodadas["ajuste"]["execucao"]["ids_itens"][0]
+    holdout["execucao"]["ids_itens"][0] = comum
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], holdout, [rodadas["baseline"]])
+
+    # Whether an overlap makes the verdict invalid is the owner's call: warning only.
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert len(avisos) == 1
+    assert "1 item(ns) em comum" in avisos[0] and "invariante 12" in avisos[0]
+    # The count, never the ids (the cases table lists its own ids elsewhere).
+    linha = next(x for x in texto.splitlines() if "em comum" in x)
+    assert comum not in linha and comum not in avisos[0]
+    assert texto.count("> **Aviso:**") == 1
+
+
+def test_baseline_com_itens_diferentes_avisa(rodadas: dict[str, dict[str, Any]]) -> None:
+    referencia, _ = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [rodadas["baseline"]])
+    baseline = copy.deepcopy(rodadas["baseline"])
+    baseline["execucao"]["ids_itens"][0] = "f" * 12
+
+    texto, avisos = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [baseline])
+
+    assert _linha_veredito(texto) == _linha_veredito(referencia)
+    assert len(avisos) == 1
+    assert "avaliaram itens diferentes" in avisos[0]
+    assert "1 só no baseline 1, 1 só no ajuste" in avisos[0]
+    assert "f" * 12 not in texto
+    assert texto.count("> **Aviso:**") == 1
+
+
+def test_baseline_do_holdout_e_comparado_ao_holdout(rodadas: dict[str, dict[str, Any]]) -> None:
+    """A baseline run on the holdout partition is set against the holdout run's items."""
+    baseline = copy.deepcopy(rodadas["baseline"])
+    baseline["execucao"]["particao"] = "holdout"
+    baseline["execucao"]["ids_itens"] = list(rodadas["holdout"]["execucao"]["ids_itens"])
+
+    _, avisos = portao.gerar(rodadas["ajuste"], rodadas["holdout"], [baseline])
+
+    assert avisos == []
+
+
+@pytest.mark.parametrize("sem_ids", [("ajuste", "holdout", "baseline"), ("holdout",), ("ajuste",)])
+def test_relatorio_antigo_sem_ids_nao_avisa(
+    rodadas: dict[str, dict[str, Any]], sem_ids: tuple[str, ...]
+) -> None:
+    """A relatorio.json from before `ids_itens`: populations unknown, so no warning, even
+    when the run it meets would differ."""
+    r = copy.deepcopy(rodadas)
+    for nome in sem_ids:
+        del r[nome]["execucao"]["ids_itens"]
+    # Would warn on both checks if the ids were known on both sides.
+    for nome in ("holdout", "baseline"):
+        if "ids_itens" in r[nome]["execucao"]:
+            r[nome]["execucao"]["ids_itens"] = ["f" * 12]
+
+    texto, avisos = portao.gerar(r["ajuste"], r["holdout"], [r["baseline"]])
+
+    if "ajuste" in sem_ids:
+        assert avisos == []
+    else:
+        # Only the baseline, whose ids are still known, can be checked against the tuning run.
+        assert [a for a in avisos if "em comum" in a] == []
+        assert len(avisos) == 1 and "itens diferentes" in avisos[0]
+    assert "**Veredito do portão (holdout):" in texto
+
+
 def test_casos_com_proposta_a_escrever(rodadas: dict[str, dict[str, Any]]) -> None:
     texto, _ = portao.gerar(_caso(rodadas["ajuste"]))
 
