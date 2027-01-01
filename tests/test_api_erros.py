@@ -11,7 +11,7 @@ from app.api.contrato import Lado, StatusLeitura, Subtipo, TipoDocumento
 from app.config import Settings
 from app.montagem import criar_esteira
 from app.servico import ServicoExtracao
-from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png, montar_cliente
+from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png, montar_cliente, pdf_montado
 
 
 def _post(cliente, tipo: str = "CPF", imagem: str | None = None, **extra):
@@ -321,3 +321,19 @@ def test_health_degradado(settings, servico) -> None:
     resposta = cliente.get("/health")
     assert resposta.status_code == 503
     assert resposta.json()["status"] == "degradado"
+
+
+@pytest.mark.parametrize(
+    "paginas",
+    [b"<< /Type /Pages /Kids [9 0 R] /Count 1 >>", b"<< /Type /Pages /Kids [] /Count 5 >>"],
+    ids=["filho-inexistente", "contagem-mentirosa"],
+)
+def test_pdf_com_primeira_pagina_ilegivel(cliente, paginas: bytes) -> None:
+    corpo = _assert_erro(
+        _post(cliente, imagem=b64(pdf_montado(paginas))),
+        400,
+        "REQUISICAO_INVALIDA",
+        "FORMATO_NAO_SUPORTADO",
+        "CORRIGIR_REQUISICAO",
+    )
+    assert corpo["motivos"][0]["detalhe"] == "PDF não pôde ser aberto"
