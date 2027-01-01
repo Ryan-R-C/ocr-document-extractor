@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import uuid
+from collections.abc import Iterator
 
 import pytest
+from starlette.types import Message
 
 from app.api.contrato import Lado, StatusLeitura, Subtipo, TipoDocumento
 from app.config import Settings
+from app.main import criar_app, limite_do_corpo
 from app.montagem import criar_esteira
 from app.servico import ServicoExtracao
-from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png, montar_cliente, pdf_montado
+from tests.conftest import (
+    CHAVE_TESTE,
+    b64,
+    cpf_sintetico,
+    gravacao_cpf,
+    imagem_png,
+    montar_cliente,
+    pdf_montado,
+)
 
 
 def _post(cliente, tipo: str = "CPF", imagem: str | None = None, **extra):
@@ -145,6 +158,115 @@ def test_arquivo_grande_demais_pelo_tamanho_do_corpo(
         "ARQUIVO_GRANDE_DEMAIS",
         "REENVIAR_IMAGEM",
     )
+
+
+def _em_partes(corpo: bytes, tamanho: int = 1000) -> Iterator[bytes]:
+    """A generator body: httpx sends it chunked, without Content-Length."""
+    for inicio in range(0, len(corpo), tamanho):
+        yield corpo[inicio : inicio + tamanho]
+
+
+@pytest.mark.parametrize("caminho", ["/v1/extracoes", "/v1/extracoes/assincronas"])
+def test_corpo_sem_content_length_acima_do_limite_e_413(
+    settings: Settings, repositorio, objetos, caminho: str
+) -> None:
+    pequeno = settings.model_copy(update={"arquivo_max_bytes": 1000})
+    servico = ServicoExtracao(pequeno, criar_esteira(pequeno), repositorio, objetos)
+    cliente = montar_cliente(pequeno, servico)
+    tipo = {"content-type": "application/json"}
+    em_partes = cliente.post(caminho, content=_em_partes(b"x" * 200_000), headers=tipo)
+    assert "content-length" not in em_partes.request.headers
+    corpo = _assert_erro(
+        em_partes, 413, "ARQUIVO_GRANDE_DEMAIS", "ARQUIVO_GRANDE_DEMAIS", "REENVIAR_IMAGEM"
+    )
+    # The same answer as with Content-Length, apart from the id.
+    com_tamanho = cliente.post(caminho, content=b"x" * 200_000, headers=tipo)
+    assert com_tamanho.status_code == 413
+    esperado = com_tamanho.json()
+    assert corpo == {**esperado, "id_processamento": corpo["id_processamento"]}
+    assert em_partes.headers["content-type"] == com_tamanho.headers["content-type"]
+
+
+@pytest.mark.parametrize(
+    "declarado",
+    [[], [(b"content-length", b"10")]],
+    # A Content-Length that the chunked framing overrides (the server reads past it).
+    ids=["sem-content-length", "content-length-menor-que-o-corpo"],
+)
+def test_corpo_sem_content_length_para_de_ser_lido_no_limite(
+    settings: Settings, repositorio, objetos, declarado: list[tuple[bytes, bytes]]
+) -> None:
+    """The body is read only up to the chunk that passes the limit, never to the end."""
+    pequeno = settings.model_copy(update={"arquivo_max_bytes": 1000})
+    servico = ServicoExtracao(pequeno, criar_esteira(pequeno), repositorio, objetos)
+    app = criar_app(settings=pequeno, servico=servico)
+    limite = limite_do_corpo(pequeno)
+    partes, lidas = 200, 0
+    enviadas: list[Message] = []
+
+    async def chamar() -> None:
+        respondida = asyncio.Event()
+
+        async def receive() -> Message:
+            nonlocal lidas
+            if lidas == partes:
+                await respondida.wait()  # a client that stays connected until the answer
+                return {"type": "http.disconnect"}
+            lidas += 1
+            return {"type": "http.request", "body": b"x" * 1000, "more_body": lidas < partes}
+
+        async def send(mensagem: Message) -> None:
+            enviadas.append(mensagem)
+            if mensagem["type"] == "http.response.body" and not mensagem.get("more_body"):
+                respondida.set()
+
+        escopo = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/extracoes/assincronas",
+            "raw_path": b"/v1/extracoes/assincronas",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [
+                (b"x-api-key", CHAVE_TESTE.encode()),
+                (b"content-type", b"application/json"),
+                (b"transfer-encoding", b"chunked"),
+                *declarado,
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("teste", 80),
+            "state": {},
+        }
+        await app(escopo, receive, send)
+
+    asyncio.run(chamar())
+    assert enviadas[0]["type"] == "http.response.start"
+    assert enviadas[0]["status"] == 413
+    corpo = json.loads(b"".join(m.get("body", b"") for m in enviadas[1:]))
+    assert corpo["erro"] == "ARQUIVO_GRANDE_DEMAIS"
+    assert lidas == limite // 1000 + 1
+
+
+@pytest.mark.parametrize(
+    ("caminho", "status"), [("/v1/extracoes", 200), ("/v1/extracoes/assincronas", 202)]
+)
+def test_corpo_sem_content_length_dentro_do_limite_segue(
+    cliente, gravar, caminho: str, status: int
+) -> None:
+    conteudo = imagem_png(8)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico()))
+    corpo = json.dumps({"tipo_documento": "CPF", "imagem_base64": b64(conteudo)}).encode()
+    assert len(corpo) > 3000  # several chunks, put back together
+    resposta = cliente.post(
+        caminho, content=_em_partes(corpo), headers={"content-type": "application/json"}
+    )
+    assert "content-length" not in resposta.request.headers
+    assert resposta.status_code == status, resposta.text
+    if status == 200:
+        assert resposta.json()["status"] == "APROVADO"
 
 
 def test_resolucao_acima_do_limite(settings: Settings, repositorio, objetos) -> None:

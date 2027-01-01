@@ -198,6 +198,17 @@ def test_401_antes_do_413(settings, repositorio, objetos) -> None:
     assert montar_cliente(pequeno, servico).post("/v1/extracoes", json=enorme).status_code == 413
 
 
+def test_401_antes_do_413_sem_content_length(settings, repositorio, objetos) -> None:
+    pequeno = settings.model_copy(update={"arquivo_max_bytes": 1000})
+    servico = ServicoExtracao(pequeno, criar_esteira(pequeno), repositorio, objetos)
+    sem_chave = montar_cliente(pequeno, servico, chave=None)
+    partes = (b"x" * 1000 for _ in range(200))
+    tipo = {"content-type": "application/json"}
+    resposta = sem_chave.post("/v1/extracoes/assincronas", content=partes, headers=tipo)
+    assert "content-length" not in resposta.request.headers
+    _assert_401(resposta, "CHAVE_API_AUSENTE")
+
+
 def test_middleware_recusa_sem_ler_o_corpo(settings) -> None:
     """Na recusa, nem o corpo é lido (`receive`) nem a rota é chamada."""
 
