@@ -35,11 +35,22 @@ class AvaliacaoQualidade:
     implementado: bool = IMPLEMENTADO
 
 
-def _cinza_padronizado(imagem: Image.Image, largura: int = 1000) -> NDArray[np.uint8]:
-    """Escala fixa para que as métricas não dependam da resolução de entrada."""
+def _cinza_padronizado(
+    imagem: Image.Image, proporcao_max: float, largura: int = 1000
+) -> NDArray[np.uint8]:
+    """Escala fixa para que as métricas não dependam da resolução de entrada.
+
+    An image taller than `proporcao_max` times its width is fitted to a height of
+    `largura * proporcao_max` instead, keeping its aspect ratio: at width `largura` a thin
+    image would take gigabytes (1 x 2048 px becomes 1000 x 2,048,000 px).
+    """
     cinza = imagem.convert("L")
-    if cinza.width != largura:
-        altura = max(1, round(cinza.height * largura / cinza.width))
+    altura = max(1, round(cinza.height * largura / cinza.width))
+    altura_max = max(1, round(largura * proporcao_max))
+    if altura > altura_max:
+        estreita = max(1, round(cinza.width * altura_max / cinza.height))
+        cinza = cinza.resize((estreita, altura_max), Image.Resampling.BILINEAR)
+    elif cinza.width != largura:
         cinza = cinza.resize((largura, altura), Image.Resampling.BILINEAR)
     return np.asarray(cinza, dtype=np.uint8)
 
@@ -86,7 +97,7 @@ def medir_reflexo(cinza: NDArray[np.uint8]) -> float:
 def avaliar(
     imagem: Image.Image, documento: DocumentoLocalizado, settings: Settings
 ) -> AvaliacaoQualidade:
-    cinza = _cinza_padronizado(documento.imagem)
+    cinza = _cinza_padronizado(documento.imagem, settings.qualidade_proporcao_max)
     conteudo = float(cinza.std())
     nitidez = medir_nitidez(cinza)
     reflexo = medir_reflexo(cinza)
