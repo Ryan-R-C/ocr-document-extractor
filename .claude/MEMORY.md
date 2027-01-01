@@ -4,7 +4,7 @@ Plain text, committed. The SessionStart hook prints it; read it before any task 
 it at the end of each plan step, in that step's PR. No personal data, no client name, ids
 only. Full rules: CLAUDE.md ("Session workflow").
 
-Updated: 2026-12-31 22:30 UTC
+Updated: 2027-01-01 08:00 UTC
 
 ## Where the plan is
 
@@ -26,16 +26,21 @@ Updated: 2026-12-31 22:30 UTC
 
 ## Open PRs (stacked, merge in this order)
 
-1. #53 unmarked tests cannot reach the network or provider keys (base: main)
-2. #54 limpeza survives a database failure
-3. #55 GET answers 404 for an expired extraction
-4. #56 orphaned objects are deleted
-5. #57 invariant 6 and 7 guards over every VLM schema and prompt
-6. #58 202 when the task is queued but its position cannot be read
-7. #59 docs/STATUS.md for 2026-12-31
-8. #60 this memory file and the session workflow in CLAUDE.md
+1. #54 limpeza survives a database failure (base: main)
+2. #55 GET answers 404 for an expired extraction
+3. #56 orphaned objects are deleted
+4. #57 invariant 6 and 7 guards over every VLM schema and prompt
+5. #58 202 when the task is queued but its position cannot be read
+6. #59 docs/STATUS.md for 2026-12-31
+7. #60 this memory file and the session workflow in CLAUDE.md
+8. #61 400 when a PDF's first page cannot be loaded (planner round 4)
+9. #62 bounded quality-metric image, so a thin image cannot exhaust memory
+10. #63 413 body limit also without Content-Length
+11. #64 memory and status after planner round 4
 
-Merged on 2026-12-31: #48 to #52.
+Merged: #48 to #52 (2026-12-31), #53 (2026-12-31 23:05 UTC).
+Planner rounds done: 1 to 4. Round 4 found 3 items (#61 to #63); everything else it
+checked was already guarded.
 
 ## Owner decisions taken (details in docs/decisoes.md)
 
@@ -63,6 +68,11 @@ Merged on 2026-12-31: #48 to #52.
 - Orphan cleanup when the database cannot answer; shared per-id prefix (#56).
 - Amend decision 88 for a 202 without posicao_fila; same guard for the GET? (#58)
 - Fixed list of closed lists in the schema test (#57).
+- qualidade_proporcao_max default 20 (about 420 MB worst case) or lower; the new setting
+  resets the versao_pipeline config hash; thin images with content still reach the VLM;
+  NaN in captura for 1-px-wide images (#62).
+- PaddleOCR timeout leaves the executor thread running; cost of requeued attempts is only
+  logged, never stored (planner round 4).
 - Trama spec approval once the tag exists. #60 changes CLAUDE.md, so its hash in
   docs/spec/02-rules.md changed with it.
 
