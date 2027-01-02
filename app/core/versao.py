@@ -94,6 +94,7 @@ CONFIG_NO_HASH = frozenset(
         "qualidade_nitidez_min",
         "qualidade_reflexo_max",
         "qualidade_corte_max",
+        "qualidade_proporcao_max",
         "qualidade_corte_reprova",
         "captura_copia_saturacao_max",
         "captura_print_repetidos_min",

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import random
 
+import pypdfium2 as pdfium
 import pytest
 from PIL import Image, ImageDraw, ImageFilter
 
+from app.api.contrato import MotivoErro
 from app.config import Settings
-from app.preprocess import captura, documento, qualidade
+from app.preprocess import captura, decodificacao, documento, preparacao, qualidade
+from tests.conftest import b64
 
 
 @pytest.fixture
@@ -165,3 +169,75 @@ def test_girar(graus, tamanho) -> None:
     assert girada.size == tamanho
     if graus == 90:  # canto superior esquerdo vai para o superior direito no sentido horário
         assert girada.getpixel((99, 0)) == (255, 0, 0)
+
+
+@pytest.fixture
+def pedidos_resize(monkeypatch) -> list[tuple[int, int]]:
+    """Records every PIL resize and refuses one above 50 Mpx, so that a red test fails
+    instead of allocating gigabytes."""
+    original = Image.Image.resize
+    pedidos: list[tuple[int, int]] = []
+
+    def espiao(self, size, *args, **kwargs):
+        largura, altura = int(size[0]), int(size[1])
+        pedidos.append((largura, altura))
+        if largura * altura > 50_000_000:
+            raise AssertionError(f"resize to {largura}x{altura} px")
+        return original(self, size, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", espiao)
+    return pedidos
+
+
+def _png_fino() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (1, 2048), "white").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _pdf_fino() -> bytes:
+    documento_pdf = pdfium.PdfDocument.new()
+    documento_pdf.new_page(2, 1500)  # MediaBox of 2 x 1500 pt
+    buffer = io.BytesIO()
+    documento_pdf.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(("largura", "altura"), [(1, 2048), (20, 2048), (100, 2048)])
+def test_imagem_fina_tem_imagem_de_metricas_limitada(
+    config, pedidos_resize, largura: int, altura: int
+) -> None:
+    """At width 1000 a 1 x 2048 image would become 1000 x 2,048,000 px (about 2 GB)."""
+    limitada = config.model_copy(update={"qualidade_proporcao_max": 20.0})
+    fina = Image.new("RGB", (largura, altura), "white")
+    qualidade.avaliar(fina, documento.localizar(fina, limitada), limitada)
+    assert pedidos_resize
+    assert max(lado_x * lado_y for lado_x, lado_y in pedidos_resize) <= 1000 * 20_000
+
+
+@pytest.mark.parametrize("fabrica", [_png_fino, _pdf_fino], ids=["png-1x2048", "pdf-fino"])
+def test_imagem_fina_e_reprovada_sem_excecao(config, pedidos_resize, fabrica) -> None:
+    arquivo = decodificacao.decodificar_base64(b64(fabrica()), config)
+    preparada = preparacao.preparar(arquivo, config)
+    codigos = [motivo.codigo for motivo in preparada.qualidade.reprovacoes]
+    assert codigos == [MotivoErro.NENHUM_DOCUMENTO]
+
+
+@pytest.mark.parametrize(
+    "imagem",
+    [
+        cartao(1000, 1400),
+        cartao(800, 1120),
+        cartao(400, 2000),
+        cartao(2000, 600),
+        foto(cartao(), (300, 250), angulo=3),
+    ],
+    ids=["1000x1400", "800x1120", "400x2000", "2000x600", "foto"],
+)
+def test_limite_de_proporcao_nao_muda_as_metricas_de_imagem_normal(
+    config, imagem: Image.Image
+) -> None:
+    local = documento.localizar(imagem, config)
+    padrao = qualidade.avaliar(imagem, local, config)
+    sem_limite = config.model_copy(update={"qualidade_proporcao_max": 1e9})
+    assert qualidade.avaliar(imagem, local, sem_limite) == padrao

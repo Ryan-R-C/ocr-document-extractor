@@ -241,6 +241,11 @@ class Settings(BaseSettings):
     qualidade_nitidez_min: Annotated[float, Field(ge=0)] = 15.0
     qualidade_reflexo_max: Annotated[float, Field(ge=0, le=1)] = 0.08
     qualidade_corte_max: Annotated[float, Field(ge=0, le=1)] = 0.2
+    # The metrics run on the image scaled to 1000 px wide, so a very thin image (1 x 2048 px)
+    # would become 1000 x 2,048,000 px and exhaust memory. Past this height/width ratio the
+    # metric image is fitted to a height of 1000 x the ratio instead, keeping its aspect
+    # ratio. No document comes close: below it the metrics are exactly as before.
+    qualidade_proporcao_max: Annotated[float, Field(ge=1)] = 20.0
     # Documento cortado segue pela esteira (decisão 141): se o corte esconder um campo
     # crítico, a decisão já manda para revisão (AUSENTE) ou 422 (ILEGIVEL). Com true, volta a
     # ser 422 DOCUMENTO_CORTADO já no pré-processamento.
