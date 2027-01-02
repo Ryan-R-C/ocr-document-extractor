@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import threading
 import uuid
@@ -12,6 +13,7 @@ import pytest
 
 from app.armazenamento.fila import CONCLUIDA, PENDENTE, PROCESSANDO, utc
 from app.armazenamento.limpeza import executar_limpeza
+from app.logs import configurar_logs
 from app.trabalhador import Trabalhador
 from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png, montar_cliente
 
@@ -64,6 +66,50 @@ def test_fluxo_completo_igual_ao_sincrono(cliente, servico, gravar, objetos) -> 
     processamento = servico.repositorio.obter(id_proc)
     assert processamento.id_externo == "ext-9"
     assert processamento.recebido_em.replace(tzinfo=UTC) == tarefa.criado_em.replace(tzinfo=UTC)
+
+
+class ErroSimulado(Exception):
+    pass
+
+
+def test_posicao_que_falha_ainda_responde_202(cliente, servico, monkeypatch) -> None:
+    """The task is committed before its position is read: a 500 there would make the caller
+    retry, and pay for a second extraction of a task that runs anyway."""
+    cpf = cpf_sintetico(42)
+    posicao = servico.fila.posicao
+    falhas = 0
+
+    def falha_uma_vez(tarefa) -> int:
+        nonlocal falhas
+        if not falhas:
+            falhas += 1
+            raise ErroSimulado(f"banco oscilou {cpf}")  # the message must never reach the log
+        return posicao(tarefa)
+
+    monkeypatch.setattr(servico.fila, "posicao", falha_uma_vez)
+    saida = io.StringIO()
+    configurar_logs("INFO", json=True, stream=saida)  # after the client, which logs to stderr
+
+    resposta = _enfileirar(cliente, imagem_png(402))
+    assert resposta.status_code == 202
+    aceita = resposta.json()
+    id_proc = aceita["id_processamento"]
+    assert aceita["situacao"] == "PENDENTE" and aceita.get("posicao_fila") is None
+    assert resposta.headers["location"] == f"/v1/extracoes/{id_proc}"
+    assert servico.fila.obter(id_proc).situacao == PENDENTE
+
+    consulta = cliente.get(f"/v1/extracoes/{id_proc}")
+    assert consulta.status_code == 202
+    assert consulta.json()["situacao"] == "PENDENTE" and consulta.json()["posicao_fila"] == 1
+
+    eventos = [json.loads(linha) for linha in saida.getvalue().splitlines() if linha]
+    [evento] = [e for e in eventos if e["event"] == "posicao_fila_falhou"]
+    assert set(evento) - {"event", "level", "logger", "timestamp", "sistema"} == {
+        "id_processamento",
+        "erro",
+    }
+    assert evento["id_processamento"] == id_proc and evento["erro"] == "ErroSimulado"
+    assert cpf not in saida.getvalue()
 
 
 def test_erros_de_requisicao_voltam_na_hora(cliente) -> None:

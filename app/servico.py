@@ -210,7 +210,13 @@ class ServicoExtracao:
                 )
             )
             raise
-        posicao = await asyncio.to_thread(self.fila.posicao, tarefa)
+        # The task is committed and will run: an error now would make the caller retry and
+        # pay for a second extraction, so the 202 goes out without the position.
+        posicao: int | None = None
+        try:
+            posicao = await asyncio.to_thread(self.fila.posicao, tarefa)
+        except Exception as erro:
+            log.warning("posicao_fila_falhou", id_processamento=id_proc, erro=type(erro).__name__)
         log.info("extracao_enfileirada", id_processamento=id_proc, posicao_fila=posicao)
         return self._aceita(id_proc, SituacaoExtracao.PENDENTE, agora, posicao)
 
