@@ -149,6 +149,8 @@ POST /v1/extracoes[/assincronas]
 
 ![When a document is approved: all critical fields AUSENTE gives 422 LADO_SEM_DADOS, any ILEGIVEL gives 422 CAMPO_CRITICO_ILEGIVEL, any AUSENTE with others read gives REVISAO (or 422 if configured); then each critical field needs a LEGIVEL read, a normalised value, anchoring in the OCR text (two agreeing reads for handwriting), VALIDO from the rule engine and an implemented rule, or the document goes to REVISAO](docs/assets/decision.png)
 
+The same flows as text, with the queue states: [`docs/architecture/async-and-decision.md`](docs/architecture/async-and-decision.md). The invariants with their IDs and tests: [`docs/rules/01-invariants.md`](docs/rules/01-invariants.md).
+
 ```
 app/
   api/            FastAPI routes, contract models, error mapping
