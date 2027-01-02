@@ -109,25 +109,32 @@ def decodificar_base64(texto: str, settings: Settings) -> ArquivoRecebido:
     return ArquivoRecebido(conteudo, formato, hashlib.sha256(conteudo).hexdigest())
 
 
+def _pdf_nao_abre() -> FalhaRequisicao:
+    return FalhaRequisicao.de(MotivoErro.FORMATO_NAO_SUPORTADO, detalhe="PDF não pôde ser aberto")
+
+
 def _abrir_pdf(arquivo: ArquivoRecebido, settings: Settings) -> tuple[Image.Image, int]:
     try:
         documento = pdfium.PdfDocument(arquivo.conteudo)
     except pdfium.PdfiumError:
-        raise FalhaRequisicao.de(
-            MotivoErro.FORMATO_NAO_SUPORTADO, detalhe="PDF não pôde ser aberto"
-        ) from None
+        raise _pdf_nao_abre() from None
     try:
         paginas = len(documento)
         if paginas == 0:
             raise FalhaRequisicao.de(MotivoErro.FORMATO_NAO_SUPORTADO, detalhe="PDF sem páginas")
         # Fase 0: só a primeira página (PDF com várias páginas é decisão em aberto).
-        pagina = documento[0]
-        largura_pt, altura_pt = pagina.get_size()
-        escala = settings.pdf_dpi / 72
-        pixels = largura_pt * altura_pt * escala * escala
-        if pixels > settings.imagem_pixels_max:
-            escala *= math.sqrt(settings.imagem_pixels_max / pixels)
-        imagem = pagina.render(scale=escala).to_pil()
+        # A broken page tree opens as a document but fails here: same answer as a PDF
+        # that does not open, never a 500 nor a retried task.
+        try:
+            pagina = documento[0]
+            largura_pt, altura_pt = pagina.get_size()
+            escala = settings.pdf_dpi / 72
+            pixels = largura_pt * altura_pt * escala * escala
+            if pixels > settings.imagem_pixels_max:
+                escala *= math.sqrt(settings.imagem_pixels_max / pixels)
+            imagem = pagina.render(scale=escala).to_pil()
+        except pdfium.PdfiumError:
+            raise _pdf_nao_abre() from None
         return imagem, paginas
     finally:
         documento.close()

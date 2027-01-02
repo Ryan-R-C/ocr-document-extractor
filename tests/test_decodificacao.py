@@ -15,6 +15,7 @@ from PIL import Image
 from app.core.erros import FalhaArquivoGrande, FalhaRequisicao
 from app.preprocess import decodificacao
 from app.preprocess.decodificacao import Formato
+from tests.conftest import pdf_montado
 
 
 def _salvar(formato: str, **kwargs) -> bytes:
@@ -120,3 +121,22 @@ def test_resolucao_acima_do_limite_e_413(settings, lado: int) -> None:
     with pytest.raises(FalhaArquivoGrande, match="ARQUIVO_GRANDE_DEMAIS") as falha:
         decodificacao.normalizar(arquivo, settings)
     assert falha.value.motivos[0].detalhe == "resolução"
+
+
+@pytest.mark.parametrize(
+    "paginas",
+    [
+        # The page tree points to an object that does not exist.
+        b"<< /Type /Pages /Kids [9 0 R] /Count 1 >>",
+        # An empty page tree that claims five pages.
+        b"<< /Type /Pages /Kids [] /Count 5 >>",
+    ],
+    ids=["filho-inexistente", "contagem-mentirosa"],
+)
+def test_pdf_com_primeira_pagina_ilegivel_e_400(settings, paginas: bytes) -> None:
+    texto = base64.b64encode(pdf_montado(paginas)).decode()
+    arquivo = decodificacao.decodificar_base64(texto, settings)
+    assert arquivo.formato is Formato.PDF
+    with pytest.raises(FalhaRequisicao, match="FORMATO_NAO_SUPORTADO") as falha:
+        decodificacao.normalizar(arquivo, settings)
+    assert falha.value.motivos[0].detalhe == "PDF não pôde ser aberto"
