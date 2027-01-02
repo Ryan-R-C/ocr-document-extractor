@@ -7,6 +7,7 @@ HTTP service that receives the image (base64) of an employee-onboarding document
 - Decisions made during development: `docs/decisoes.md`
 - Phase and gate reports: `docs/relatorios/`
 - Today's status (phase, gates, blockers and next step): `docs/STATUS.md`, at most 30 lines. Read it before any task.
+- Session memory (current plan step, next step, open PRs with their merge order, the owner's decisions taken and pending): `.claude/MEMORY.md`. Read it before any task and update it at the end of each step (see "Session workflow").
 - Short summary for any coding agent: `AGENTS.md`. This file holds the full rules; when a command or rule changes here, update `AGENTS.md` in the same commit.
 
 **What drives every decision:** on critical fields, drive the escaped error close to zero, even if that sends more cases to review. An invented value that gets approved is the worst possible outcome; one more case in review is acceptable.
@@ -92,13 +93,22 @@ Adopted (see `docs/decisoes.md`): Python 3.12, uv, pydantic-settings, SQLAlchemy
 - Before coding: read the part of the plan named in the phase, propose a short plan (files, decisions, risks, questions) and wait for approval.
 - External APIs and libraries change. Before using OpenAI, PaddleOCR, validate-docbr or any SDK, check the current documentation and the installed version; do not trust memory. Without access to check, ask.
 - Requirement ambiguous or missing from the plan: ask. Every decision made goes into `docs/decisoes.md` (date, decision, reason, discarded alternative).
-- One branch per task and a pull request for it. Never push to `main` and never merge: the owner merges.
+- One branch per task and a pull request for it, stacked as "Session workflow" describes. Never push to `main` and never merge: the owner merges.
 - Small commits, one deliverable per commit, with tests, lint and types passing. Commit messages in English, Conventional Commits: `type(scope): summary` (for example `fix(ancoragem): ...`, `docs: ...`).
 - At the end of each phase: `docs/relatorios/fase-N.md` with what was delivered, gate metrics, deviations from the plan and pending items. Then stop.
 - When the status changes (phase delivered, gate approved or not, new blocker), update `docs/STATUS.md` in the same commit.
 - Never write real personal data to a versioned file: not in tests, not in reports, not in `docs/`. Real documents and the real ground truth stay outside git, in `gabarito/`; in reports, only ids.
 - Never name the client company the project was built for, in any file, commit or PR.
 - CI (`.github/workflows/ci.yml`) runs `make lint` and `make test`; do not commit with it red. A task is done when CI is green.
+
+## Session workflow
+
+- **Memory.** `.claude/MEMORY.md` is plain text and committed, because a cloud session loses whatever is not in the repository. The SessionStart hook prints it with `docs/STATUS.md`. Read it before any task; update it at the end of each plan step, in that step's PR. It follows the rules of every versioned file: no personal data, no client name, ids only.
+- **Orchestrator and agent worktrees.** The main session coordinates and reviews; it delegates each task to a subagent in its own git worktree under `.claude/worktrees/` (git-ignored), one worktree and one branch per task. Roles: planner (read-only; lists the next items that need no owner decision, checked against the code), implementer (test first, one small deliverable), reviewer (reads the diff against this file). At most two subagents at a time. Before pushing, the orchestrator reads each branch's diff and runs lint and the tests. Never use a bare `git stash`: the stash is shared by every worktree.
+- **Stacked PRs.** Each new PR starts from the branch of the previous PR still open (the first one from `main`). The first line of its description gives its place in the stack and the merge order ("2 of 3 still open … merge in order: #N, #M, #P"). Branches are not deleted on merge, so right after the owner merges a PR, retarget the next one to `main` and check its CI and conflicts again; a PR merged into an old base branch gets a rescue PR. Present a PR for merge only when CI is green and it has no conflict with its base.
+- **Owner decisions** are listed in the PR description and in `.claude/MEMORY.md`, never chosen by a session.
+- **Compaction.** At the end of each plan step (PR open, `.claude/MEMORY.md` updated), compact the session with a summary focused on the next step. `/compact` is typed by the owner, so the session says when it is ready; an automatic compaction loses nothing, because the memory file and the hook bring the state back.
+- **Language.** Code, docs, commits and PRs in English (see "Conventions"); the conversation with the owner is in Portuguese.
 
 ## Commands
 

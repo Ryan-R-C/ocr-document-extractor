@@ -7,6 +7,8 @@ two disagree, `CLAUDE.md` wins, and whoever notices fixes this file in the same 
 ## Before any task
 
 1. Read [`docs/STATUS.md`](docs/STATUS.md) (current phase, gates, blockers, next step).
+   Then read [`.claude/MEMORY.md`](.claude/MEMORY.md) (current step, next step, open PRs
+   and their merge order, the owner's decisions taken and pending).
 2. Read the part of [`docs/plano.md`](docs/plano.md) the task touches, and the related
    entries in [`docs/decisoes.md`](docs/decisoes.md). These docs are in Portuguese.
 3. Propose a short plan (files, decisions, risks, questions) and wait for approval. Do not
@@ -55,8 +57,12 @@ opt-in and not part of CI. Tests marked `provider_real` never run by default.
 
 ## Workflow
 
-- One branch per task, one pull request per branch. Never push to `main`; never merge (the
-  owner merges).
+- One branch per task, one pull request per branch, stacked: each PR starts from the branch
+  of the previous open PR and its first line gives the merge order. Never push to `main`;
+  never merge (the owner merges). Present a PR only with CI green and no conflict.
+- Orchestrator sessions delegate each task to a subagent in its own git worktree under
+  `.claude/worktrees/`, and update `.claude/MEMORY.md` at the end of each step. Details in
+  the "Session workflow" section of [`CLAUDE.md`](CLAUDE.md).
 - Small commits, one deliverable each, in English Conventional Commits:
   `type(scope): summary`.
 - Record every decision in `docs/decisoes.md` (date, decision, reason, discarded
