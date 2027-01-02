@@ -16,6 +16,8 @@ HTTP service that receives the image (base64) of an employee-onboarding document
 
 ## Invariants — never violate
 
+IDs (INV-01 to INV-12), reasons and the tests that check each one: [`docs/rules/01-invariants.md`](docs/rules/01-invariants.md). This list stays the source.
+
 1. No critical field is approved without three conditions: a VLM read with `LEGIVEL`, anchoring in the second reader (classic OCR) and validation with no failure in the rule engine. A handwritten critical field requires two reads from different models that agree; without that, review.
 2. The VLM transcribes, the OCR confirms and the code decides. Normalisation, validation and status are deterministic code, never model output.
 3. Never send the validator's error back to the model asking for a correction: that fabricates a number that passes the check digit.
