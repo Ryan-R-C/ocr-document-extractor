@@ -113,6 +113,7 @@ VARIACOES_NO_HASH: dict[str, Any] = {
     "qualidade_nitidez_min": 20.0,
     "qualidade_reflexo_max": 0.1,
     "qualidade_corte_max": 0.3,
+    "qualidade_proporcao_max": 10.0,
     "qualidade_corte_reprova": True,
     "captura_copia_saturacao_max": 12.0,
     "captura_print_repetidos_min": 0.7,

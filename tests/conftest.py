@@ -62,6 +62,23 @@ def b64(conteudo: bytes) -> str:
     return base64.b64encode(conteudo).decode()
 
 
+def pdf_montado(paginas: bytes) -> bytes:
+    """Minimal PDF written byte by byte: catalog, page tree `paginas` and a valid xref."""
+    objetos = [b"<< /Type /Catalog /Pages 2 0 R >>", paginas]
+    corpo = b"%PDF-1.7\n"
+    deslocamentos = []
+    for numero, objeto in enumerate(objetos, start=1):
+        deslocamentos.append(len(corpo))
+        corpo += b"%d 0 obj\n" % numero + objeto + b"\nendobj\n"
+    inicio_xref = len(corpo)
+    corpo += b"xref\n0 %d\n" % (len(objetos) + 1)
+    corpo += b"0000000000 65535 f \n"
+    corpo += b"".join(b"%010d 00000 n \n" % d for d in deslocamentos)
+    corpo += b"trailer\n<< /Size %d /Root 1 0 R >>\n" % (len(objetos) + 1)
+    corpo += b"startxref\n%d\n%%%%EOF\n" % inicio_xref
+    return corpo
+
+
 def cpf_sintetico(semente: int = 1) -> str:
     return gerar_cpf(random.Random(semente))
 

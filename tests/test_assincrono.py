@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import threading
 import uuid
@@ -10,8 +11,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.armazenamento.fila import CONCLUIDA, PENDENTE, PROCESSANDO
+from app.armazenamento.fila import CONCLUIDA, PENDENTE, PROCESSANDO, utc
 from app.armazenamento.limpeza import executar_limpeza
+from app.logs import configurar_logs
 from app.trabalhador import Trabalhador
 from tests.conftest import b64, cpf_sintetico, gravacao_cpf, imagem_png, montar_cliente
 
@@ -64,6 +66,50 @@ def test_fluxo_completo_igual_ao_sincrono(cliente, servico, gravar, objetos) -> 
     processamento = servico.repositorio.obter(id_proc)
     assert processamento.id_externo == "ext-9"
     assert processamento.recebido_em.replace(tzinfo=UTC) == tarefa.criado_em.replace(tzinfo=UTC)
+
+
+class ErroSimulado(Exception):
+    pass
+
+
+def test_posicao_que_falha_ainda_responde_202(cliente, servico, monkeypatch) -> None:
+    """The task is committed before its position is read: a 500 there would make the caller
+    retry, and pay for a second extraction of a task that runs anyway."""
+    cpf = cpf_sintetico(42)
+    posicao = servico.fila.posicao
+    falhas = 0
+
+    def falha_uma_vez(tarefa) -> int:
+        nonlocal falhas
+        if not falhas:
+            falhas += 1
+            raise ErroSimulado(f"banco oscilou {cpf}")  # the message must never reach the log
+        return posicao(tarefa)
+
+    monkeypatch.setattr(servico.fila, "posicao", falha_uma_vez)
+    saida = io.StringIO()
+    configurar_logs("INFO", json=True, stream=saida)  # after the client, which logs to stderr
+
+    resposta = _enfileirar(cliente, imagem_png(402))
+    assert resposta.status_code == 202
+    aceita = resposta.json()
+    id_proc = aceita["id_processamento"]
+    assert aceita["situacao"] == "PENDENTE" and aceita.get("posicao_fila") is None
+    assert resposta.headers["location"] == f"/v1/extracoes/{id_proc}"
+    assert servico.fila.obter(id_proc).situacao == PENDENTE
+
+    consulta = cliente.get(f"/v1/extracoes/{id_proc}")
+    assert consulta.status_code == 202
+    assert consulta.json()["situacao"] == "PENDENTE" and consulta.json()["posicao_fila"] == 1
+
+    eventos = [json.loads(linha) for linha in saida.getvalue().splitlines() if linha]
+    [evento] = [e for e in eventos if e["event"] == "posicao_fila_falhou"]
+    assert set(evento) - {"event", "level", "logger", "timestamp", "sistema"} == {
+        "id_processamento",
+        "erro",
+    }
+    assert evento["id_processamento"] == id_proc and evento["erro"] == "ErroSimulado"
+    assert cpf not in saida.getvalue()
 
 
 def test_erros_de_requisicao_voltam_na_hora(cliente) -> None:
@@ -324,3 +370,83 @@ def test_trabalhador_que_perdeu_a_reserva_nao_apaga_a_imagem(
     assert resposta.json()["campos"]["cpf"]["valor_normalizado"] == "".join(
         c for c in cpf if c.isdigit()
     )
+
+
+# --- Expiry of the lookup (decision 88: unknown or expired id gives 404) ---------------------
+
+
+def _mover_relogio(monkeypatch, momento: datetime) -> None:
+    """Moves `app.servico`'s clock to `momento` (the pattern of tests/test_cache.py)."""
+    import app.servico as mod_servico
+
+    class Relogio(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return momento
+
+    monkeypatch.setattr(mod_servico, "datetime", Relogio)
+
+
+def _como_desconhecido(cliente, id_proc: str) -> None:
+    resposta = cliente.get(f"/v1/extracoes/{id_proc}")
+    desconhecido = cliente.get(f"/v1/extracoes/{uuid.uuid4()}")
+    assert resposta.status_code == 404
+    assert resposta.json()["motivos"][0]["codigo"] == "EXTRACAO_NAO_ENCONTRADA"
+    assert _sem_id(resposta.json()) == _sem_id(desconhecido.json())
+    assert resposta.json()["id_processamento"] == id_proc
+
+
+def test_resultado_expirado_da_404_antes_da_limpeza(
+    cliente, servico, gravar, objetos, monkeypatch
+) -> None:
+    conteudo = imagem_png(440)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico(440)))
+    id_proc = _enfileirar(cliente, conteudo).json()["id_processamento"]
+    assert _rodar_uma(servico) is True
+    assert cliente.get(f"/v1/extracoes/{id_proc}").status_code == 200
+
+    registro = servico.repositorio.obter(id_proc)
+    _mover_relogio(monkeypatch, utc(registro.expira_em) + timedelta(minutes=1))
+    _como_desconhecido(cliente, id_proc)
+    # The cleanup has not run: the row and the package are still there, and not served.
+    assert servico.repositorio.obter(id_proc) is not None
+    assert objetos.listar(f"{registro.prefixo_pacote}/")
+
+
+def test_resultado_ainda_vale_ate_o_fim_do_ttl(cliente, servico, gravar, monkeypatch) -> None:
+    """Served while `agora < expira_em`, 404 from `agora == expira_em` on: the same boundary
+    as the cache (`expira_em > agora`) and the cleanup (`expira_em <= agora`)."""
+    conteudo = imagem_png(441)
+    gravar(conteudo, gravacao_cpf(cpf_sintetico(441)))
+    id_proc = _enfileirar(cliente, conteudo).json()["id_processamento"]
+    assert _rodar_uma(servico) is True
+    expira = utc(servico.repositorio.obter(id_proc).expira_em)
+
+    _mover_relogio(monkeypatch, expira - timedelta(microseconds=1))
+    resposta = cliente.get(f"/v1/extracoes/{id_proc}")
+    assert resposta.status_code == 200 and resposta.json()["status"] == "APROVADO"
+
+    _mover_relogio(monkeypatch, expira)
+    _como_desconhecido(cliente, id_proc)
+
+
+def test_tarefa_na_fila_expirada_da_404(cliente, servico, monkeypatch) -> None:
+    id_proc = _enfileirar(cliente, imagem_png(442)).json()["id_processamento"]
+    expira = utc(servico.fila.obter(id_proc).expira_em)
+
+    _mover_relogio(monkeypatch, expira - timedelta(microseconds=1))
+    assert cliente.get(f"/v1/extracoes/{id_proc}").status_code == 202
+
+    _mover_relogio(monkeypatch, expira)
+    _como_desconhecido(cliente, id_proc)
+    assert servico.fila.obter(id_proc).situacao == PENDENTE  # not cleaned up yet
+
+
+def test_tarefa_com_erro_expirada_da_404(cliente, servico, objetos, monkeypatch) -> None:
+    id_proc = _enfileirar(cliente, imagem_png(443)).json()["id_processamento"]
+    objetos.apagar_prefixo(f"fila/{id_proc}")  # image gone: the task ends with a stored 500
+    _rodar_uma(servico)
+    assert cliente.get(f"/v1/extracoes/{id_proc}").status_code == 500
+
+    _mover_relogio(monkeypatch, utc(servico.fila.obter(id_proc).expira_em))
+    _como_desconhecido(cliente, id_proc)

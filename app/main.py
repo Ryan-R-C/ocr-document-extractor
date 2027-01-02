@@ -12,8 +12,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api import autenticacao
 from app.api.contrato import (
@@ -73,24 +72,73 @@ def _motivos_validacao(erro: RequestValidationError) -> list[MotivoErroDetalhado
     return motivos or [MotivoErroDetalhado(codigo=MotivoErro.REQUISICAO_MALFORMADA)]
 
 
-class LimiteCorpo(BaseHTTPMiddleware):
-    """Recusa com 413 corpos acima do limite antes de ler e decodificar o JSON."""
+def limite_do_corpo(settings: Settings) -> int:
+    """Largest request body accepted, in bytes."""
+    # Base64 ocupa ~4/3 do binário; folga para o JSON em volta.
+    limite_corpo = math.ceil(settings.arquivo_max_bytes / 3) * 4 + 64 * 1024
+    return int(limite_corpo * 1.05)
 
-    def __init__(self, app: Any, limite_bytes: int) -> None:
-        super().__init__(app)
+
+class LimiteCorpo:
+    """Recusa com 413 corpos acima do limite antes de ler e decodificar o JSON.
+
+    Pure ASGI middleware. A Content-Length above the limit is answered without reading the
+    body. Otherwise the body is read here, counting the bytes, and the reading stops at the
+    first chunk that passes the limit: a chunked body has no Content-Length, and chunked
+    framing wins over a Content-Length sent with it. The app only ever sees a body within
+    the limit, put back together in one message (it reads the whole body anyway).
+    """
+
+    def __init__(self, app: ASGIApp, limite_bytes: int) -> None:
+        self.app = app
         self.limite = limite_bytes
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
         tamanho = request.headers.get("content-length")
         if tamanho and tamanho.isdigit() and int(tamanho) > self.limite:
-            return _erro(
-                request,
-                413,
-                CodigoErro.ARQUIVO_GRANDE_DEMAIS,
-                [MotivoErroDetalhado(codigo=MotivoErro.ARQUIVO_GRANDE_DEMAIS)],
-                AcaoSugerida.REENVIAR_IMAGEM,
-            )
-        return await call_next(request)
+            await self._recusar(request, receive, send)
+            return
+        lidas = await self._ler_corpo(receive)
+        if lidas is None:
+            await self._recusar(request, receive, send)
+            return
+
+        async def reenviar() -> Message:
+            return lidas.pop(0) if lidas else await receive()
+
+        await self.app(scope, reenviar, send)
+
+    async def _ler_corpo(self, receive: Receive) -> list[Message] | None:
+        """The body's messages, with the chunks joined; None once it passes the limit."""
+        partes: list[bytes] = []
+        recebidos = 0
+        while True:
+            mensagem = await receive()
+            if mensagem["type"] != "http.request":
+                # Client gone before the end: the app sees the same as without this check.
+                parcial = {"type": "http.request", "body": b"".join(partes), "more_body": True}
+                return [parcial, mensagem]
+            parte = mensagem.get("body", b"")
+            recebidos += len(parte)
+            if recebidos > self.limite:
+                return None
+            partes.append(parte)
+            if not mensagem.get("more_body", False):
+                return [{"type": "http.request", "body": b"".join(partes), "more_body": False}]
+
+    async def _recusar(self, request: Request, receive: Receive, send: Send) -> None:
+        resposta = _erro(
+            request,
+            413,
+            CodigoErro.ARQUIVO_GRANDE_DEMAIS,
+            [MotivoErroDetalhado(codigo=MotivoErro.ARQUIVO_GRANDE_DEMAIS)],
+            AcaoSugerida.REENVIAR_IMAGEM,
+        )
+        await resposta(request.scope, receive, send)
 
 
 def criar_app(
@@ -175,9 +223,7 @@ def criar_app(
     app.state.verificar_saude = verificar_saude or sem_verificacao
     app.include_router(router)
 
-    # Base64 ocupa ~4/3 do binário; folga para o JSON em volta.
-    limite_corpo = math.ceil(settings.arquivo_max_bytes / 3) * 4 + 64 * 1024
-    app.add_middleware(LimiteCorpo, limite_bytes=int(limite_corpo * 1.05))
+    app.add_middleware(LimiteCorpo, limite_bytes=limite_do_corpo(settings))
     # Adicionado por último = o mais externo: a chave é conferida antes do limite de tamanho
     # e de qualquer leitura do corpo (401 antes de 413 e de 400).
     app.add_middleware(autenticacao.AutenticacaoChaveApi, settings=settings)

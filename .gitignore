@@ -23,3 +23,6 @@ saidas/
 gravacoes/
 *.db
 .ca-local.crt
+
+# Agent worktrees (one per task, see CLAUDE.md "Session workflow")
+.claude/worktrees/

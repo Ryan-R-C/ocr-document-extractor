@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -93,6 +95,13 @@ def extracao_nao_encontrada(id_processamento: str) -> RespostaServico:
             AcaoSugerida.CORRIGIR_REQUISICAO,
         ),
     )
+
+
+def _vigente(expira_em: datetime | None, agora: datetime) -> bool:
+    """Not expired yet: the boundary of `Repositorio.buscar_cache` (`expira_em > agora`) and of
+    the cleanup (`expira_em <= agora` is expired). No `expira_em` means no TTL. `utc()` makes
+    the naive datetimes SQLite returns comparable with the aware clock."""
+    return expira_em is None or utc(expira_em) > agora
 
 
 def _status_registro(resultado: ResultadoPipeline) -> str:
@@ -188,8 +197,26 @@ class ServicoExtracao:
             criado_em=agora,
             expira_em=retencao.expira_em(agora, self.settings.ttl_artefatos),
         )
-        await asyncio.to_thread(self.fila.enfileirar, tarefa)
-        posicao = await asyncio.to_thread(self.fila.posicao, tarefa)
+        try:
+            await asyncio.to_thread(self.fila.enfileirar, tarefa)
+        except Exception:
+            # No task row: the cleanup job would never find the queued image.
+            await asyncio.to_thread(
+                partial(
+                    self._apagar_orfao,
+                    f"{retencao.PREFIXO_FILA}/{id_proc}",
+                    id_proc,
+                    registrado=partial(self._tarefa_registrada, id_proc),
+                )
+            )
+            raise
+        # The task is committed and will run: an error now would make the caller retry and
+        # pay for a second extraction, so the 202 goes out without the position.
+        posicao: int | None = None
+        try:
+            posicao = await asyncio.to_thread(self.fila.posicao, tarefa)
+        except Exception as erro:
+            log.warning("posicao_fila_falhou", id_processamento=id_proc, erro=type(erro).__name__)
         log.info("extracao_enfileirada", id_processamento=id_proc, posicao_fila=posicao)
         return self._aceita(id_proc, SituacaoExtracao.PENDENTE, agora, posicao)
 
@@ -214,9 +241,15 @@ class ServicoExtracao:
 
     async def consultar(self, id_processamento: str, *, sistema: str | None) -> RespostaServico:
         """Resultado concluído (mesmo corpo e código do síncrono), 202 enquanto não
-        conclui, ou 404. Extração de outro sistema dá o mesmo 404 de id desconhecido."""
+        conclui, ou 404. Extração de outro sistema dá o mesmo 404 de id desconhecido.
+
+        Past `expira_em` the extraction is gone for the caller even before the cleanup job
+        deletes it (decision 88): the same 404 as an unknown id."""
+        agora = datetime.now(UTC)
         processamento = await asyncio.to_thread(self.repositorio.obter, id_processamento)
-        if processamento is not None and processamento.sistema != sistema:
+        if processamento is not None and (
+            processamento.sistema != sistema or not _vigente(processamento.expira_em, agora)
+        ):
             processamento = None
         if processamento is not None and processamento.prefixo_pacote:
             bruto = await asyncio.to_thread(
@@ -229,7 +262,9 @@ class ServicoExtracao:
                 return RespostaServico(id_processamento, guardado["http_status"], corpo)
 
         tarefa = await asyncio.to_thread(self.fila.obter, id_processamento)
-        if tarefa is not None and tarefa.sistema != sistema:
+        if tarefa is not None and (
+            tarefa.sistema != sistema or not _vigente(tarefa.expira_em, agora)
+        ):
             tarefa = None
         if tarefa is not None and tarefa.situacao != CONCLUIDA:
             posicao = None
@@ -430,12 +465,13 @@ class ServicoExtracao:
         prefixo: str | None = None
 
         if rastro.arquivo is not None:
-            prefixo = retencao.prefixo_pacote(self.settings, rastro.id_processamento)
+            pacote = retencao.prefixo_pacote(self.settings, rastro.id_processamento)
             try:
                 for caminho, (conteudo, tipo) in auditoria.montar_pacote(
                     resultado, http, corpo, sistema=sistema
                 ).items():
-                    self.objetos.gravar(f"{prefixo}/{caminho}", conteudo, tipo)
+                    self.objetos.gravar(f"{pacote}/{caminho}", conteudo, tipo)
+                prefixo = pacote
             except Exception as erro:
                 # Decisão registrada: falha de auditoria não bloqueia a resposta, mas o
                 # resultado não entra no cache e o erro vai para o log (sem dados pessoais).
@@ -444,7 +480,12 @@ class ServicoExtracao:
                     id_processamento=rastro.id_processamento,
                     erro=type(erro).__name__,
                 )
-                prefixo = None
+                # The row will have no package: the files already written would outlive it.
+                self._apagar_orfao(
+                    pacote,
+                    rastro.id_processamento,
+                    registrado=partial(self._pacote_registrado, rastro.id_processamento, pacote),
+                )
 
         reaproveitavel = (
             prefixo is not None
@@ -504,6 +545,8 @@ class ServicoExtracao:
                     id_processamento=rastro.id_processamento,
                     erro=type(erro).__name__,
                 )
+                # No review case row: a partial copy would wait for the bucket lifecycle.
+                self._apagar_orfao(prefixo_caso, rastro.id_processamento, id_caso=id_caso)
 
         try:
             self.repositorio.registrar(processamento, rastro.chamadas, caso)
@@ -513,5 +556,63 @@ class ServicoExtracao:
                 id_processamento=rastro.id_processamento,
                 erro=type(erro).__name__,
             )
+            # Without the row nothing expires the package or the review copy.
+            if prefixo is not None:
+                self._apagar_orfao(
+                    prefixo,
+                    rastro.id_processamento,
+                    registrado=partial(self._pacote_registrado, rastro.id_processamento, prefixo),
+                )
+            if caso is not None:
+                self._apagar_orfao(
+                    caso.prefixo_pacote,
+                    rastro.id_processamento,
+                    id_caso=caso.id,
+                    registrado=partial(self._caso_registrado, caso.id),
+                )
             return None
         return prefixo
+
+    # --- Objects no row points to -----------------------------------------------------------
+
+    def _apagar_orfao(
+        self,
+        prefixo: str,
+        id_proc: str,
+        *,
+        id_caso: str | None = None,
+        registrado: Callable[[], bool] | None = None,
+    ) -> None:
+        """Best effort after a failed write: the cleanup job only deletes what the database
+        points to, so objects left without a row would outlive the TTL until the bucket
+        lifecycle. `registrado` asks whether a row points to them after all (the error came
+        after the commit, or another worker holding the same task registered the same id
+        first); if the database cannot answer, the failed write most likely left no row. A
+        failure here is logged with ids and the exception type only, and never changes the
+        response."""
+        if registrado is not None:
+            with suppress(Exception):
+                if registrado():
+                    return
+        try:
+            self.objetos.apagar_prefixo(prefixo)
+        except Exception as erro:
+            ids = {"id_caso": id_caso} if id_caso is not None else {}
+            log.error(
+                "objetos_orfaos_nao_apagados",
+                id_processamento=id_proc,
+                erro=type(erro).__name__,
+                **ids,
+            )
+
+    def _pacote_registrado(self, id_proc: str, pacote: str) -> bool:
+        # The package prefix is per id: only a row with this id can point to it.
+        registro = self.repositorio.obter(id_proc)
+        return registro is not None and registro.prefixo_pacote == pacote
+
+    def _caso_registrado(self, id_caso: str) -> bool:
+        return self.repositorio.obter_caso(id_caso) is not None
+
+    def _tarefa_registrada(self, id_proc: str) -> bool:
+        # The error came after the commit: the worker will read the image of this task.
+        return self.fila.obter(id_proc) is not None

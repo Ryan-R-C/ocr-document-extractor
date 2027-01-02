@@ -142,7 +142,8 @@ POST /v1/extracoes[/assincronas]
   imports a provider SDK.
 - Everything runs on CPU; no dependency needs a GPU.
 - Audit artefacts go to S3-compatible storage with a TTL enforced by a cleanup job; logs
-  and errors mask personal data.
+  and errors mask personal data. Objects a failed write leaves with no database row are
+  deleted at once, since the cleanup job only finds what the database points to.
 
 ![Production architecture: the client calls POST /v1/extracoes/assincronas with an X-API-Key and gets 202 with a Location, then polls GET /v1/extracoes/{id}; the API enqueues in PostgreSQL, a worker runs preprocessing, the vision reader (OpenAI) and the text reader (PaddleOCR) in parallel, anchoring and re-read, and the rule engine and decision, stores the result and writes the audit package (TTL 8 h) and review cases (TTL 30 d) to S3](docs/assets/architecture.png)
 
